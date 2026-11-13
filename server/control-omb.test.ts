@@ -267,6 +267,12 @@ describe("control-omb isolated verification loop", () => {
       expect(settled.status).toBe("settled");
       const transcript = await runControlOmb(["messages", "--bot", botId, "--limit", "10"], { env }) as any;
       expect(transcript.messages.some((message: { role?: string }) => message.role === "bot")).toBe(true);
+      // Dev Mode's label: the reply records which engine wrote it and how long the turn took
+      const raw = await (await fetch(`${session.info.url}/api/threads/${encodeURIComponent(transcript.taskId)}/messages?limit=20`)).json() as { messages: Array<{ role?: string; kind?: string; text?: string; engine?: { instanceId: string; driver: string; latencyMs?: number } }> };
+      // the fake engine's turn reply (not the seeded greeting)
+      const reply = raw.messages.find((message) => message.role === "bot" && message.kind === "text" && message.text === "hello from fake claude");
+      expect(reply?.engine).toMatchObject({ instanceId: "claude", driver: "claudeAgent" });
+      expect(typeof reply?.engine?.latencyMs).toBe("number");
       const fixtureEnv = JSON.parse(readFileSync(session.fixtureDumpPath, "utf8")).env as Record<string, string>;
       expect(fixtureEnv).not.toHaveProperty("COMPOSIO_API_KEY");
       expect(fixtureEnv).not.toHaveProperty("OMB_SKILLS_DIR");

@@ -460,6 +460,9 @@ const appConfigSchema = z.object({
       .max(128)
       .refine((value) => !value || /^agent_[A-Za-z0-9]+$/.test(value), "the Retell agent id looks like agent_…")
       .optional(),
+    /** Who answers a call: "aster" runs the bot's own turns (live tools) through
+     * the call tunnel (server/retell-bridge); "retell" keeps Retell's LLM. */
+    answerWith: z.enum(["aster", "retell"]).optional(),
   }).optional(),
   /** Voice settings and the selected voice id. `provider` picks the
    * engine: "elevenlabs" (default; needs `key`), "fish" (needs its own
@@ -612,7 +615,7 @@ export interface AppConfig {
   /** A named host from the user's SSH config. Authentication stays with SSH. */
   vps?: { sshAlias?: string };
   opencodeGo?: { apiKey?: string };
-  retell?: { apiKey?: string; agentId?: string };
+  retell?: { apiKey?: string; agentId?: string; answerWith?: "aster" | "retell" };
   tts?: { key?: string; fishKey?: string; voice?: string; provider?: "elevenlabs" | "fish" | "system" | "chatterbox" | "xai"; baseUrl?: string; model?: string };
   /** The decision model; see the schema above and server/decider. */
   decider?: { enabled?: boolean; provider?: "jev" | "clef-flash" | "ollama" | "off"; key?: string; accountId?: string; cloudflareAccountId?: string; cloudflareToken?: string; baseUrl?: string; jobs?: { roomRouting?: boolean }; clefEngine?: "ollama" | "clef-flash"; ollamaUrl?: string; ollamaModel?: string };

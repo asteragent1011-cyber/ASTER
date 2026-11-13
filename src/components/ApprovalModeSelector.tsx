@@ -91,6 +91,7 @@ export function ApprovalModeSelector({
   align = "left",
   menuDirection = "up",
   wide = false,
+  pill = false,
   disabled = false,
   trustedModesAvailable = true,
   trustedModesNotice,
@@ -104,6 +105,8 @@ export function ApprovalModeSelector({
   align?: "left" | "right";
   menuDirection?: "up" | "down";
   wide?: boolean;
+  /** Icon plus the short mode name, for the chat header. */
+  pill?: boolean;
   disabled?: boolean;
   trustedModesAvailable?: boolean;
   trustedModesNotice?: string;
@@ -176,6 +179,11 @@ export function ApprovalModeSelector({
         className={cn(
           wide
             ? "flex h-10 w-full items-center justify-between rounded-lg border border-hairline/40 bg-inset px-3.5 text-[13px] text-ink hover:bg-raised"
+            : pill
+            ? cn("flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[11.5px] font-medium",
+              mode === "full" ? "border-warning/40 bg-warning/10 text-warning hover:bg-warning/15"
+                : mode === "auto" ? "border-accent/35 bg-accent/10 text-accent hover:bg-accent/15"
+                : "border-hairline/30 text-ink-secondary hover:bg-control hover:text-ink")
             : "flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink",
           triggerDisabled && "cursor-not-allowed opacity-45 hover:bg-transparent hover:text-ink-secondary",
         )}
@@ -185,6 +193,11 @@ export function ApprovalModeSelector({
             <CurrentIcon size={14} className="shrink-0 opacity-70" />
             <span className="truncate">{current.label}</span>
           </span>
+        ) : pill ? (
+          <>
+            <CurrentIcon size={12} className="shrink-0" aria-hidden />
+            <span>{current.chip}</span>
+          </>
         ) : (
           <CurrentIcon size={16} className="shrink-0 opacity-80" />
         )}

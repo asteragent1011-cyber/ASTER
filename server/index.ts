@@ -581,6 +581,9 @@ import { createBotPresetRoutes } from "./routes/bot-presets.ts";
 import { createBotMemoryRoutes } from "./routes/bot-memory.ts";
 import { createDeciderRoutes } from "./routes/decider.ts";
 import { createRetellRoutes, describeRetell } from "./routes/retell.ts";
+import { RetellBridge, type BridgeCall } from "./retell-bridge/bridge.ts";
+import type { VoiceAnswerer } from "./retell-bridge/session.ts";
+import { resolveCloudflaredBinary } from "../electron/managed-companion-tunnel.mjs";
 import { createAntigravityLeftoverRoutes } from "./routes/antigravity-leftovers.ts";
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
 
@@ -3752,11 +3755,18 @@ async function botOverview(bot: BotRecord): Promise<BotOverview> {
  * with one deliberate exception: a Chief of Staff with Full access makes the
  * threads it delegates Full too (delegatedFullAccess), so the grant the
  * person gave the Chief covers the work the Chief hands out. */
+/** Phone-call conversations (server/retell-bridge): their turns run at most
+ * at "auto", never Full, so no approval card leaves a caller in silence and
+ * a voice on a phone line can never reach unattended shell access. */
+const voiceCallThreads = new Set<string>();
 const approvalModeForTurn = (bot: BotRecord, peerInitiated = false, threadId = bot.threadId): ApprovalMode => {
   // On a Cloud home a turn a guest drives runs in Ask, whatever the bot's
   // own level. Judged by the conversation the turn runs in (a room's, for a
   // room turn), never by whichever of the bot's conversations is active.
   if (cloudGuestDriven(threadId)) return "ask";
+  if (voiceCallThreads.has(threadId)) {
+    return supportsApprovalMode(bot.modelSelection, "auto") ? "auto" : "ask";
+  }
   const mode = approvalModeForOrigin(approvalModeFor(bot), { peerInitiated });
   if (!supportsApprovalMode(bot.modelSelection, mode)) {
     return "ask";
@@ -6675,6 +6685,31 @@ function continueComputerSelection(threadId: string, generation: string | undefi
 /** The engine that dispatched each live turn. A bot's settings may change
  * mid-turn; an interrupt or steer must reach the engine actually running. */
 const runningTurnEngines = new Map<string, NonNullable<ReturnType<typeof registry.get>>>();
+/** What each thread's current turn was sent to, for the `engine` label on its
+ * replies (Dev Mode): set at dispatch, read when a reply completes. */
+const turnEngineByThread = new Map<string, { instanceId: string; driver: string; model?: string; effort?: string; dispatchedAt: number }>();
+function recordTurnEngine(threadId: string, instance: { instanceId: string; driverKind: string; models: { default: string } }, model?: string, effort?: string): void {
+  turnEngineByThread.set(threadId, {
+    instanceId: instance.instanceId,
+    driver: instance.driverKind,
+    ...(model || instance.models.default ? { model: model || instance.models.default } : {}),
+    ...(effort ? { effort } : {}),
+    dispatchedAt: Date.now(),
+  });
+}
+/** The engine label for a reply completing now on this thread, if known. */
+function replyEngine(threadId: string): Message["engine"] | undefined {
+  const turn = turnEngineByThread.get(threadId);
+  if (!turn) return undefined;
+  const model = turn.model ?? sessionModelByThread.get(threadId);
+  return {
+    instanceId: turn.instanceId,
+    driver: turn.driver,
+    ...(model ? { model } : {}),
+    ...(turn.effort ? { effort: turn.effort } : {}),
+    latencyMs: Math.max(0, Date.now() - turn.dispatchedAt),
+  };
+}
 function runningTurnInstance(bot: NonNullable<ReturnType<typeof store.bot>>, threadId: string, runOn?: RoutineRunOn): ReturnType<typeof registry.get> {
   return runningTurnEngines.get(threadId) ?? turnInstance(bot, runOn, threadId);
 }
@@ -7014,7 +7049,8 @@ bus.subscribe((event: RuntimeEvent) => {
     case "item.completed":
       if (event.itemType === "assistant_text") {
         const text = event.text;
-        pushMessage({ role: "bot", kind: "text", text, turnId: event.turnId });
+        const engine = replyEngine(event.threadId);
+        pushMessage({ role: "bot", kind: "text", text, turnId: event.turnId, ...(engine ? { engine } : {}) });
         // kept so "finished" can say what it finished with, rather than
         // just that something ended
         lastReply.set(event.threadId, text);
@@ -9787,6 +9823,7 @@ async function startTurn(
       if (strictResume && !(opts?.cardContinuation && continuingRoutine) && dispatchedConfig !== plannedConfig) dispatchContext = decideContext(dispatchedConfig);
       // Before sendTurn: an adapter may emit the whole turn before it resolves.
       handoffs.dispatching(threadId, dispatchClaimId, dispatchContext.handoff);
+      recordTurnEngine(threadId, instance, model, effort);
       const dispatch = await guardTurnDispatch(instance.adapter.sendTurn({
         threadId,
         botId: bot.id,
@@ -12056,6 +12093,10 @@ async function runGroupMemberTurn(
     // notes only in a room: a private chat reaches a room through the
     // explicit, disclosed session_search, never automatically
     const roomRecalled = cardContinuation ? "" : autoRecallPrompt(bot, threadId, resolvedLatestImages.text, { conversations: false, userName });
+    const roomSelection = instance.instanceId === readyBot.modelSelection.instanceId
+      ? memberTurnSelection(readyBot.modelSelection)
+      : { model: instance.models.default };
+    recordTurnEngine(threadId, instance, roomSelection.model, "effort" in roomSelection ? roomSelection.effort : undefined);
     guardTurnDispatch(instance.adapter.sendTurn({
         threadId,
         botId: readyBot.id,
@@ -14565,7 +14606,98 @@ ROUTES.push(createBotMemoryRoutes({
   },
 }));
 ROUTES.push(createDeciderRoutes({ decider, config: () => cfg }));
-ROUTES.push(createRetellRoutes({ config: () => cfg }));
+// Phone calls answered by the bot itself (server/retell-bridge): one call =
+// one "Phone call" conversation on the bot; each caller utterance is a real
+// turn whose reply streams back to Retell as speech.
+const VOICE_REPLY_TIMEOUT_MS = 60_000;
+const VOICE_STYLE = "(Phone call. Answer in one to three short spoken sentences: no markdown, lists, tables, links or code. Use your tools, such as web search, when you need live facts.)";
+function voiceAnswererFor(call: BridgeCall, callId: string): VoiceAnswerer {
+  let threadId: string | null = null;
+  let queue: Promise<void> = Promise.resolve();
+  const ensureThread = () => {
+    if (threadId) return threadId;
+    const stamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const task = store.createTask(call.botId, `Phone call · ${stamp}`, false);
+    if (!task) throw new Error("that bot is no longer available");
+    threadId = task.threadId;
+    voiceCallThreads.add(threadId);
+    console.log(`[Retell] call ${callId.slice(0, 12)} answered by bot ${call.botId} in its own conversation`);
+    return threadId;
+  };
+  const runOne = (utterance: string, signal: AbortSignal, onText: (chunk: string) => void) => new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return resolve();
+    const thread = ensureThread();
+    let streamed = false;
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      signal.removeEventListener("abort", stop);
+      if (error) reject(error);
+      else resolve();
+    };
+    const stop = () => {
+      void interruptDirectThread(call.botId, thread).catch(() => {});
+      finish();
+    };
+    const unsubscribe = bus.subscribe((event: RuntimeEvent) => {
+      if (event.threadId !== thread || shouldIgnoreProviderEvent(event)) return;
+      if (event.type === "content.delta" && event.streamKind === "assistant_text") {
+        streamed = true;
+        onText(event.delta);
+      } else if (event.type === "item.completed" && event.itemType === "assistant_text" && !streamed) {
+        onText(`${event.text}\n`);
+      } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
+        // engines that stream: a completed item ends a paragraph
+        onText("\n");
+        streamed = false;
+      } else if (event.type === "turn.completed") {
+        if (event.ok) finish();
+        else finish(new Error(event.stopReason ?? "the turn did not finish"));
+      }
+    });
+    const timer = setTimeout(() => {
+      void interruptDirectThread(call.botId, thread).catch(() => {});
+      finish(new Error("the bot took too long to answer"));
+    }, VOICE_REPLY_TIMEOUT_MS);
+    signal.addEventListener("abort", stop, { once: true });
+    startTurn(call.botId, `${VOICE_STYLE}\n\n${utterance}`, {
+      threadId: thread,
+      onDispatchError: (reason) => finish(new Error(reason)),
+    }).catch((error) => finish(error instanceof Error ? error : new Error(String(error))));
+  });
+  return {
+    // One turn at a time on the call's conversation; a superseded request
+    // is aborted by the session and its turn interrupted.
+    answer(utterance, signal, onText) {
+      const next = queue.then(() => runOne(utterance, signal, onText));
+      queue = next.catch(() => {});
+      return next;
+    },
+  };
+}
+const retellBridge = new RetellBridge({
+  dataDir: DATA_DIR,
+  apiKey: () => cfg.retell?.apiKey?.trim() ?? "",
+  sourceAgentId: () => cfg.retell?.agentId?.trim() ?? "",
+  cloudflared: () => resolveCloudflaredBinary({
+    isPackaged: Boolean(process.env.OMB_RESOURCES_PATH),
+    resourcesPath: process.env.OMB_RESOURCES_PATH,
+    // a checkout: dist-native/cloudflared, or one on PATH
+    appPath: process.cwd(),
+  }),
+  answererFor: voiceAnswererFor,
+  greetingFor: (call) => {
+    const name = store.bot(call.botId)?.name;
+    return name ? `Hi, it's ${name}. How can I help?` : "Hi, how can I help?";
+  },
+});
+ROUTES.push(createRetellRoutes({ config: () => cfg, bridge: retellBridge, botExists: (botId) => Boolean(store.bot(botId)) }));
+// Warm the call tunnel when calls are set to be answered by ASTER, so the
+// first call does not race DNS for a brand-new tunnel name.
+if (describeRetell(cfg).configured && describeRetell(cfg).answerWith === "aster") retellBridge.warm();
 ROUTES.push(createAntigravityLeftoverRoutes({
   hosted: Boolean(hostedModels),
   isAntigravity: (instanceId) => registry.get(instanceId)?.driverKind === "antigravityAgent",
@@ -23578,6 +23710,8 @@ const gracefulShutdown = createGracefulShutdown({
       memoryUpkeep.stop();
       webhookIngress?.server.close();
       tunnelListener?.close();
+      // the phone-call tunnel (cloudflared) must not outlive the server
+      void retellBridge.close();
     },
     async () => { await managedDesktop.close(); await registry.disposeAll(); },
     async () => {

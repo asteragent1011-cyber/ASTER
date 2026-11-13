@@ -462,6 +462,11 @@ export interface WireMessage {
    * with how sure it was. Absent on every other message; clients that do
    * not know it ignore it. */
   routedBy?: { provider: "jev" | "clef-flash" | "ollama"; probability: number };
+  /** Which engine wrote this reply, for Dev Mode's per-message label: the
+   * instance, its driver, the model and effort the turn was sent with, and
+   * how long the turn took to reach this reply. Absent on older messages
+   * and on anything that is not an assistant reply. */
+  engine?: { instanceId: string; driver: string; model?: string; effort?: string; latencyMs?: number };
   /** Set on the user-role line another bot delivered into this bot's own
    * conversation (ask_bot, start_thread). */
   peerAsk?: { botId: string; name: string; unattended?: boolean };

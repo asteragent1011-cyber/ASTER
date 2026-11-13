@@ -19,6 +19,16 @@ describe("approval mode selector", () => {
     expect(html).toContain("does not enable Full access on other bots");
     expect(html).not.toContain("Requests that come from another bot still get the usual checks");
   });
+  it("names the current level in the header pill so it can be seen at a glance", () => {
+    const html = renderToStaticMarkup(createElement(ApprovalModeSelector, {
+      approvalMode: "auto", providerName: "Claude", driverKind: "claude", onSelect: () => {}, pill: true,
+    }));
+    expect(html).toContain(">Auto</span>");
+    const icon = renderToStaticMarkup(createElement(ApprovalModeSelector, {
+      approvalMode: "auto", providerName: "Claude", driverKind: "claude", onSelect: () => {},
+    }));
+    expect(icon).not.toContain(">Auto</span>");
+  });
   it("lists the approval levels with their plain-language copy", () => {
     expect(approvalModeOptions().map(({ mode, label, description }) => ({ mode, label, description }))).toEqual([
       {

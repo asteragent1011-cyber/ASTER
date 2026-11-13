@@ -48,12 +48,16 @@ export function SidebarPopoverMenu({
   ariaLabel,
   openOnHover = false,
   renderTrigger,
+  onTriggerClick,
 }: {
   /** `data-tour` id for the trigger button */
   tourId?: string;
   items: SidebarMenuItem[];
   ariaLabel: string;
   openOnHover?: boolean;
+  /** Return true to take a trigger click for something else (a modifier
+   * gesture); the menu then neither opens nor closes. */
+  onTriggerClick?: (event: React.MouseEvent<HTMLButtonElement>) => boolean;
   renderTrigger: (state: {
     open: boolean;
     attention: boolean;
@@ -135,7 +139,11 @@ export function SidebarPopoverMenu({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         aria-label={ariaLabel}
-        onClick={() => {
+        onClick={(event) => {
+          if (onTriggerClick?.(event)) {
+            event.preventDefault();
+            return;
+          }
           clearTimers();
           if (open && (pinned || !openOnHover)) close();
           else {

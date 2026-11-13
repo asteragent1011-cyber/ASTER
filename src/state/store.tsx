@@ -212,6 +212,8 @@ export interface Message {
   queueId?: string;
   /** Auto rooms: the decision model picked this reply's speaker. */
   routedBy?: import("../../shared/wire").WireMessage["routedBy"];
+  /** Which engine wrote this reply (Dev Mode label). */
+  engine?: import("../../shared/wire").WireMessage["engine"];
 }
 
 export type GroupDefaultResponder = import("../../shared/wire").GroupDefaultResponder;
@@ -648,7 +650,7 @@ export interface ConfigStatus {
   /** Retell AI calls. `configured` = an API key and an agent id are saved, so
    * the chat header phone button starts a Retell web call. The key never
    * comes back; the agent id is a setting. */
-  retell?: { configured: boolean; keySet: boolean; agentId: string };
+  retell?: { configured: boolean; keySet: boolean; agentId: string; answerWith?: "aster" | "retell" };
   /** The decision model: switches and whether a key is on file. The key
    * itself never comes back. `enabled` is the switch as it takes effect
    * (off while no key is saved). `included`: Cloud Pro's decisions, no key

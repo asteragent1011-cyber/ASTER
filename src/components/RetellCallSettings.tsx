@@ -26,7 +26,7 @@ export function RetellCallSettings() {
 
   if (!state.config) return null;
 
-  const save = async (patch: { apiKey?: string; agentId?: string }) => {
+  const save = async (patch: { apiKey?: string; agentId?: string; answerWith?: "aster" | "retell" }) => {
     setSaving(true);
     setError(null);
     try {
@@ -102,6 +102,28 @@ export function RetellCallSettings() {
           </div>
           {agentInvalid && <span className="text-[12px] text-danger">{t("retell.agent.invalid")}</span>}
         </label>
+
+        <fieldset className="flex flex-col gap-1.5" disabled={saving}>
+          <legend className="mb-1 text-[12px] font-medium text-ink-secondary">{t("retell.answer.label")}</legend>
+          {(["aster", "retell"] as const).map((mode) => (
+            <label key={mode} className="flex cursor-pointer items-start gap-2 text-[13px] text-ink">
+              <input
+                type="radio"
+                name="retell-answer"
+                checked={(retell?.answerWith ?? "aster") === mode}
+                onChange={() => void save({ answerWith: mode })}
+                data-testid={`retell-answer-${mode}`}
+                className="mt-0.5"
+              />
+              <span>
+                {mode === "aster" ? t("retell.answer.aster") : t("retell.answer.retell")}
+                <span className="block text-[12px] text-ink-secondary">
+                  {mode === "aster" ? t("retell.answer.asterHint") : t("retell.answer.retellHint")}
+                </span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
 
         {error && <div role="alert" className="text-[12px] text-danger">{error}</div>}
 

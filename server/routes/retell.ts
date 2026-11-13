@@ -13,6 +13,7 @@
 // Admin-scoped by default (server/request-auth.ts lists no client rule): each
 // call spends minutes on the workspace's Retell account.
 import type { AppConfig } from "../config.ts";
+import type { RetellBridge } from "../retell-bridge/bridge.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export const RETELL_CREATE_CALL_URL = "https://api.retellai.com/v3/create-web-call";
@@ -26,6 +27,10 @@ export interface RetellRouteDeps {
   /** Read per request so a Settings save takes effect without a restart. */
   config: () => AppConfig;
   fetch?: typeof fetch;
+  /** When set (and answerWith is not "retell"), calls placed from a bot's chat
+   * are answered by that bot's own turns through the call tunnel. */
+  bridge?: RetellBridge;
+  botExists?: (botId: string) => boolean;
 }
 
 export interface RetellStatus {
@@ -34,12 +39,14 @@ export interface RetellStatus {
   keySet: boolean;
   /** Not a secret: Settings shows which agent answers. */
   agentId: string;
+  /** "aster": the bot answers (live tools); "retell": Retell's own LLM. */
+  answerWith: "aster" | "retell";
 }
 
 export function describeRetell(cfg: AppConfig): RetellStatus {
   const keySet = Boolean(cfg.retell?.apiKey?.trim());
   const agentId = cfg.retell?.agentId?.trim() ?? "";
-  return { configured: keySet && AGENT_ID.test(agentId), keySet, agentId };
+  return { configured: keySet && AGENT_ID.test(agentId), keySet, agentId, answerWith: cfg.retell?.answerWith ?? "aster" };
 }
 
 /** Only short string/number/boolean values, stringified: they become prompt
@@ -86,13 +93,31 @@ export function createRetellRoutes(deps: RetellRouteDeps): RouteHandler {
     const variables = retellVariables(body?.variables);
     const metadata = retellVariables(body?.metadata);
 
+    // The bot answers through the call tunnel when it can; any failure there
+    // falls back to Retell's own agent rather than failing the call.
+    const botId = metadata?.aster_bot_id;
+    let agentId = status.agentId;
+    let answeredBy: "aster" | "retell" = "retell";
+    let bridgeNotice: string | undefined;
+    if (deps.bridge && status.answerWith === "aster" && botId && deps.botExists?.(botId)) {
+      try {
+        agentId = await deps.bridge.ensureAgent();
+        answeredBy = "aster";
+      } catch (error) {
+        bridgeNotice = error instanceof Error ? error.message : String(error);
+        console.warn(`[Retell] answering with Retell's own agent: ${bridgeNotice}`);
+      }
+    }
+
     let upstream: Response;
     try {
       upstream = await doFetch(RETELL_CREATE_CALL_URL, {
         method: "POST",
         headers: { authorization: `Bearer ${cfg.retell!.apiKey!.trim()}`, "content-type": "application/json" },
         body: JSON.stringify({
-          agent_id: status.agentId,
+          agent_id: agentId,
+          // the bridge agent's socket address changes with the tunnel: use the draft it was just updated in
+          ...(answeredBy === "aster" ? { agent_version: "latest" } : {}),
           ...(variables ? { retell_llm_dynamic_variables: variables } : {}),
           metadata: { source: "aster", ...metadata },
         }),
@@ -114,7 +139,12 @@ export function createRetellRoutes(deps: RetellRouteDeps): RouteHandler {
       console.warn(`[Retell] create-web-call failed (${upstream.status}): ${detail}`);
       return json(res, upstream.ok || upstream.status >= 500 ? 502 : upstream.status, { error: detail });
     }
+    if (answeredBy === "aster" && typeof result.call_id === "string" && botId) {
+      deps.bridge!.registerCall(result.call_id, { botId, ...(metadata?.aster_thread_id ? { fromThreadId: metadata.aster_thread_id } : {}) });
+    }
     return json(res, 200, {
+      answeredBy,
+      ...(bridgeNotice ? { notice: `Answering with your Retell agent (ASTER could not take the call: ${bridgeNotice})` } : {}),
       accessToken: result.access_token,
       ...(typeof result.call_id === "string" ? { callId: result.call_id } : {}),
       ...(result.transport === "gateway" || result.transport === "livekit" ? { transport: result.transport } : {}),

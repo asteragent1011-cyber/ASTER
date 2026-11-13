@@ -2,12 +2,13 @@
 // stand-in for Retell's create-web-call endpoint.
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { parseConfigPatch, syncCredentialEnv, WORKSPACE_CREDENTIAL_ENV, type AppConfig } from "../config.ts";
 import { json, readBody } from "../harness/http.ts";
 import { requiredScope } from "../request-auth.ts";
-import { createRetellRoutes, describeRetell, RETELL_CREATE_CALL_URL, retellVariables } from "./retell.ts";
+import { createRetellRoutes, describeRetell, RETELL_CREATE_CALL_URL, retellVariables, type RetellRouteDeps } from "./retell.ts";
+import type { RetellBridge } from "../retell-bridge/bridge.ts";
 import { dispatchRoutes } from "./table.ts";
 
 const servers: Server[] = [];
@@ -19,13 +20,13 @@ const KEY = "key_test_secret_value";
 const AGENT = "agent_abc123";
 type Upstream = (url: string, init: RequestInit) => Response | Promise<Response>;
 
-async function serve(config: AppConfig, upstream: Upstream) {
+async function serve(config: AppConfig, upstream: Upstream, extra: Partial<RetellRouteDeps> = {}) {
   const calls: Array<{ url: string; init: RequestInit; body: any }> = [];
   const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
     calls.push({ url: String(url), init: init ?? {}, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     return upstream(String(url), init ?? {});
   }) as typeof fetch;
-  const routes = [createRetellRoutes({ config: () => config, fetch: fakeFetch })];
+  const routes = [createRetellRoutes({ config: () => config, fetch: fakeFetch, ...extra })];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const handled = await dispatchRoutes(routes, {
@@ -48,11 +49,12 @@ const created = () => new Response(JSON.stringify({
 
 describe("describeRetell", () => {
   it("is configured only with a key and a well-formed agent id", () => {
-    expect(describeRetell({})).toEqual({ configured: false, keySet: false, agentId: "" });
-    expect(describeRetell({ retell: { apiKey: KEY } })).toEqual({ configured: false, keySet: true, agentId: "" });
+    expect(describeRetell({})).toEqual({ configured: false, keySet: false, agentId: "", answerWith: "aster" });
+    expect(describeRetell({ retell: { apiKey: KEY } })).toEqual({ configured: false, keySet: true, agentId: "", answerWith: "aster" });
     expect(describeRetell({ retell: { apiKey: KEY, agentId: "nope" } }).configured).toBe(false);
     expect(describeRetell({ retell: { apiKey: " ", agentId: AGENT } }).configured).toBe(false);
-    expect(describeRetell({ retell: { apiKey: KEY, agentId: AGENT } })).toEqual({ configured: true, keySet: true, agentId: AGENT });
+    expect(describeRetell({ retell: { apiKey: KEY, agentId: AGENT } })).toEqual({ configured: true, keySet: true, agentId: AGENT, answerWith: "aster" });
+    expect(describeRetell({ retell: { apiKey: KEY, agentId: AGENT, answerWith: "retell" } }).answerWith).toBe("retell");
   });
 
   it("never reports the key itself", () => {
@@ -85,7 +87,7 @@ describe("POST /api/retell/call", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
     const body = await res.json();
-    expect(body).toEqual({ accessToken: "token_1", callId: "call_1", transport: "gateway", iceServers: [{ urls: "stun:stun.example:3478" }] });
+    expect(body).toEqual({ answeredBy: "retell", accessToken: "token_1", callId: "call_1", transport: "gateway", iceServers: [{ urls: "stun:stun.example:3478" }] });
     expect(JSON.stringify(body)).not.toContain(KEY);
 
     expect(calls).toHaveLength(1);
@@ -152,5 +154,50 @@ describe("retell config", () => {
       if (before.key === undefined) delete process.env.RETELL_API_KEY; else process.env.RETELL_API_KEY = before.key;
       if (before.agent === undefined) delete process.env.RETELL_AGENT_ID; else process.env.RETELL_AGENT_ID = before.agent;
     }
+  });
+});
+
+describe("POST /api/retell/call answered by the ASTER bot", () => {
+  const config: AppConfig = { retell: { apiKey: KEY, agentId: AGENT } };
+  const bridge = (agent: string | Error) => ({
+    ensureAgent: vi.fn(async () => { if (agent instanceof Error) throw agent; return agent; }),
+    registerCall: vi.fn(),
+  });
+  const metadata = { aster_bot_id: "bot-1", aster_thread_id: "thread-1" };
+
+  it("calls the bridge agent's latest draft and admits only that call id", async () => {
+    const fake = bridge("agent_bridge1");
+    const { calls, post } = await serve(config, () => created(), { bridge: fake as unknown as RetellBridge, botExists: (id) => id === "bot-1" });
+    const body = await (await post({ metadata })).json() as Record<string, unknown>;
+    expect(body.answeredBy).toBe("aster");
+    expect(calls[0]!.body).toMatchObject({ agent_id: "agent_bridge1", agent_version: "latest", metadata: { source: "aster", ...metadata } });
+    expect(fake.registerCall).toHaveBeenCalledWith("call_1", { botId: "bot-1", fromThreadId: "thread-1" });
+  });
+
+  it("keeps Retell's own agent when set to, for unknown bots, or when the bridge cannot start", async () => {
+    for (const [cfg, fake, botExists] of [
+      [{ retell: { ...config.retell, answerWith: "retell" } } as AppConfig, bridge("agent_bridge1"), () => true],
+      [config, bridge("agent_bridge1"), () => false],
+    ] as const) {
+      const { calls, post } = await serve(cfg, () => created(), { bridge: fake as unknown as RetellBridge, botExists });
+      const body = await (await post({ metadata })).json() as Record<string, unknown>;
+      expect(body.answeredBy).toBe("retell");
+      expect(calls[0]!.body.agent_id).toBe(AGENT);
+      expect(calls[0]!.body.agent_version).toBeUndefined();
+      expect(fake.registerCall).not.toHaveBeenCalled();
+    }
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const broken = bridge(new Error("cloudflared is not available on this computer"));
+    const { calls, post } = await serve(config, () => created(), { bridge: broken as unknown as RetellBridge, botExists: () => true });
+    const body = await (await post({ metadata })).json() as Record<string, unknown>;
+    warn.mockRestore();
+    expect(body).toMatchObject({ answeredBy: "retell", notice: expect.stringContaining("cloudflared is not available") });
+    expect(calls[0]!.body.agent_id).toBe(AGENT);
+    expect(JSON.stringify(body)).not.toContain(KEY);
+  });
+
+  it("accepts the answerWith setting in a config patch", () => {
+    expect(parseConfigPatch({ retell: { answerWith: "retell" } })).toMatchObject({ retell: { answerWith: "retell" } });
+    expect(() => parseConfigPatch({ retell: { answerWith: "someone" } })).toThrow();
   });
 });

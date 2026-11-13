@@ -35,6 +35,7 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { FEEDBACK_URL, HELP_CENTER_URL, openExternalLink } from "@/lib/app-links";
 import { activeProfile, canSwitchAccount, useDesktopProfiles } from "@/lib/profiles";
+import { isDevModeGesture, toggleDevMode, useDevMode } from "@/lib/dev-overlay";
 
 /** "Milind Soni" → "MS", "milind" → "M", "you@x.dev" → "Y", unset → "?" */
 export function profileInitials(profile?: { name?: string; email?: string }): string {
@@ -218,6 +219,13 @@ export function SidebarProfileMenu({ compact = false }: { compact?: boolean } = 
   const update = useUpdateItem();
   const [aboutOpen, setAboutOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const devMode = useDevMode();
+  const [devNotice, setDevNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!devNotice) return;
+    const timer = setTimeout(() => setDevNotice(null), 1800);
+    return () => clearTimeout(timer);
+  }, [devNotice]);
   const [profiles, refreshProfiles] = useDesktopProfiles();
   const switchAccount = switchAccountItem(profiles, () => {
     void refreshProfiles();
@@ -285,6 +293,12 @@ export function SidebarProfileMenu({ compact = false }: { compact?: boolean } = 
       <SidebarPopoverMenu
         items={items}
         ariaLabel={name}
+        // Option + Cmd + click: the hidden Dev Mode switch, not the menu.
+        onTriggerClick={(event) => {
+          if (!isDevModeGesture(event)) return false;
+          setDevNotice(toggleDevMode() ? t("devMode.on") : t("devMode.off"));
+          return true;
+        }}
         renderTrigger={({ open }) => (
           <span
             ref={triggerRef}
@@ -297,6 +311,11 @@ export function SidebarProfileMenu({ compact = false }: { compact?: boolean } = 
           >
             <InitialsAvatar initials={profileInitials(profile)} size={compact ? 28 : 28} />
             {!compact && <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{name}</span>}
+            {devMode && (
+              <span data-dev-mode-pill className="shrink-0 rounded-md bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-accent">
+                DEV
+              </span>
+            )}
             {/* an update is the one thing worth interrupting the name for, so
               * it sits on the row rather than waiting to be found in the menu */}
             {update && updateNoteworthy(update.phase, update.pending) && (
@@ -314,6 +333,11 @@ export function SidebarProfileMenu({ compact = false }: { compact?: boolean } = 
           </span>
         )}
       />
+      {devNotice && (
+        <div role="status" className="pointer-events-none fixed bottom-16 left-4 z-50 rounded-lg bg-raised px-3 py-1.5 text-[12px] text-ink shadow-lg ring-1 ring-hairline/40">
+          {devNotice}
+        </div>
+      )}
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
       <ProfileSwitcherDialog
         open={switcherOpen}

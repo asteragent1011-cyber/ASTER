@@ -65,6 +65,7 @@ import { OptionCard, shouldHideOnboardingCard } from "./OptionCard";
 import { ApprovalCard } from "./ApprovalCard";
 import { QuestionCard } from "./QuestionCard";
 import { Composer } from "./Composer";
+import { ThreadApprovalControl } from "./ThreadApprovalControl";
 import { ChatFindBar } from "./ChatFindBar";
 import { ReplyQuote } from "./ReplyQuote";
 import { ConnectorCard } from "./ConnectorCard";
@@ -106,6 +107,7 @@ import { useCanWriteIn } from "@/lib/cloud-guest";
 import { latestReply, type TranscriptSnapshot } from "@/lib/transcript-announcer";
 import { pendingApprovals } from "./PendingApproval";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
+import { engineLabel, useDevMode } from "@/lib/dev-overlay";
 
 /** Long user messages collapse behind a fade so pasted walls of text don't
  * bury the conversation; bots get full markdown. */
@@ -334,6 +336,7 @@ function Bubble({
 }) {
   const { state, dispatch } = useStore();
   const remoteClient = window.ogb?.remoteClient?.active === true;
+  const devMode = useDevMode();
   // A user-role line another bot delivered (ask_bot, delegate_bot,
   // start_thread) is that bot speaking, not the person: it takes the
   // bot side of the chat under the peer's name, with the model-facing
@@ -562,6 +565,11 @@ function Bubble({
         >
           {formatTime(message.at)}
         </span>
+        {devMode && !user && engineLabel(message.engine) && (
+          <span data-dev-engine className="ml-2 self-end whitespace-nowrap pb-1 font-mono text-[10.5px] text-ink-tertiary">
+            {engineLabel(message.engine)}
+          </span>
+        )}
       </div>
       {versions.length > 1 && (
         <div className="mt-1 flex items-center gap-0.5 pr-1 text-[12px] text-ink-secondary">
@@ -1290,6 +1298,9 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
               </span>
             )}
             {bot.busy && <WorkingDots className="text-ink-secondary" />}
+            {/* How much the bot may do alone in this conversation (Ask / Auto /
+                Full access), where a run of approval cards is noticed. */}
+            {!remoteClient && <ThreadApprovalControl bot={bot} pill menuDirection="down" />}
             {!bot.busy && bot.waitingForTeammates && <span className="truncate text-[12px] text-ink-secondary" role="status">Teammates working</span>}
           </div>
           <div
