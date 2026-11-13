@@ -150,7 +150,8 @@ describe("attachment download destination", () => {
   });
 
   it("is installed on the open profile's session before the primary window is created", () => {
-    const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+    // Windows checkouts use CRLF; the anchors below are written with \n.
+    const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
     // configureAppSession installs it once per app session (the default one
     // and each profile's partition); boot configures the open profile's
     // session before the first window, and a switch before its new window.
