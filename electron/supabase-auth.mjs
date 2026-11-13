@@ -10,6 +10,7 @@
 // Only the publishable (anon) key is ever used here. The secret key bypasses
 // Row-Level Security and must never be shipped in the app.
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 export const SUPABASE_URL_ENV = ["ASTER_SUPABASE_URL", "SUPABASE_URL"];
@@ -66,12 +67,43 @@ export function looksLikeSecretKey(key) {
   return false;
 }
 
-export function supabaseConfig(environment = process.env) {
+/** ~/.aster/supabase.json — the same two settings as the environment
+ * variables, for an app launched from Finder or the Dock (which never sees a
+ * shell's exports). Environment variables win over the file. Only the
+ * publishable key belongs here; a secret key is refused like everywhere. */
+export const SUPABASE_FILE_NAME = "supabase.json";
+
+export function readSupabaseFile(path, fs = { readFileSync }) {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(path, "utf8"));
+  } catch {
+    return {};
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const name of [...SUPABASE_URL_ENV, ...SUPABASE_ANON_KEY_ENV]) {
+    if (typeof raw[name] === "string") out[name] = raw[name];
+  }
+  // also accept the short spellings { "url": …, "anonKey": … }
+  if (typeof raw.url === "string") out.ASTER_SUPABASE_URL ??= raw.url;
+  if (typeof raw.anonKey === "string") out.ASTER_SUPABASE_ANON_KEY ??= raw.anonKey;
+  return out;
+}
+
+/** The desktop's Supabase settings: environment first, then the file. */
+export function desktopSupabaseConfig(filePath, environment = process.env) {
+  const fromEnv = supabaseConfig(environment, { quiet: true });
+  if (fromEnv) return fromEnv;
+  return supabaseConfig(readSupabaseFile(filePath));
+}
+
+export function supabaseConfig(environment = process.env, { quiet = false } = {}) {
   const url = normalizeSupabaseURL(first(environment, SUPABASE_URL_ENV));
   const anonKey = first(environment, SUPABASE_ANON_KEY_ENV);
   if (!url || !anonKey || anonKey.length > 4096 || /\s/.test(anonKey)) return null;
   if (looksLikeSecretKey(anonKey)) {
-    console.warn("[supabase] refusing a secret/service-role key: set the publishable (anon) key instead");
+    if (!quiet) console.warn("[supabase] refusing a secret/service-role key: set the publishable (anon) key instead");
     return null;
   }
   return { url, anonKey };

@@ -165,5 +165,7 @@ test("the Supabase session stays encrypted in main and reaches only the profile'
   // the page never receives a token: the session is cut from what IPC returns
   assert.match(main, /const \{ session: _session, \.\.\.visible \} = result;/);
   // the Supabase anon key comes from env only through supabaseConfig, which refuses secret keys
-  assert.match(main, /supabase: supabaseConfig\(\) \?\? undefined,/);
+  assert.match(main, /supabase: appSupabaseConfig\(\) \?\? undefined,/);
+  // Finder launches read ~/.aster/supabase.json when the environment has nothing
+  assert.match(main, /return desktopSupabaseConfig\(path\.join\(profilesRoot\(\), SUPABASE_FILE_NAME\)\);/);
 });

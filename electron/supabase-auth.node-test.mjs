@@ -7,7 +7,8 @@ import test from "node:test";
 
 import { createProfileEmailSignIn } from "./profile-email-signin.mjs";
 import { createProfile, ensureProfiles, readRegistry, updateProfile } from "./profiles.mjs";
-import { createSupabaseAuth, looksLikeSecretKey, supabaseConfig } from "./supabase-auth.mjs";
+import { writeFileSync } from "node:fs";
+import { createSupabaseAuth, desktopSupabaseConfig, looksLikeSecretKey, readSupabaseFile, supabaseConfig } from "./supabase-auth.mjs";
 
 const ANON = "sb_publishable_test_key";
 const USERS = { sam: "11111111-1111-4111-8111-111111111111", kai: "22222222-2222-4222-8222-222222222222" };
@@ -225,5 +226,29 @@ test("linking binds the open profile only", async () => {
     await assert.rejects(signIn.startAccount({ method: "password", email: "sam@gmail.com", password: "hunter22", linkTo: other.id }), /already opens another profile/);
   } finally {
     await fake.close();
+  }
+});
+
+test("a Finder-launched app reads ~/.aster/supabase.json; the environment still wins", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "aster-supabase-file-"));
+  test.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "supabase.json");
+  assert.equal(desktopSupabaseConfig(file, {}), null);
+  writeFileSync(file, JSON.stringify({ ASTER_SUPABASE_URL: "https://abc.supabase.co", ASTER_SUPABASE_ANON_KEY: "sb_publishable_file" }));
+  assert.deepEqual(desktopSupabaseConfig(file, {}), { url: "https://abc.supabase.co", anonKey: "sb_publishable_file" });
+  assert.deepEqual(desktopSupabaseConfig(file, { ASTER_SUPABASE_URL: "https://env.supabase.co", ASTER_SUPABASE_ANON_KEY: "sb_publishable_env" }),
+    { url: "https://env.supabase.co", anonKey: "sb_publishable_env" });
+  writeFileSync(file, JSON.stringify({ url: "https://short.supabase.co", anonKey: "sb_publishable_short", ignored: "x" }));
+  assert.deepEqual(readSupabaseFile(file), { ASTER_SUPABASE_URL: "https://short.supabase.co", ASTER_SUPABASE_ANON_KEY: "sb_publishable_short" });
+  writeFileSync(file, "{broken");
+  assert.equal(desktopSupabaseConfig(file, {}), null);
+  // a secret key in the file is refused too
+  writeFileSync(file, JSON.stringify({ url: "https://abc.supabase.co", anonKey: "sb_secret_nope" }));
+  const original = console.warn;
+  console.warn = () => {};
+  try {
+    assert.equal(desktopSupabaseConfig(file, {}), null);
+  } finally {
+    console.warn = original;
   }
 });

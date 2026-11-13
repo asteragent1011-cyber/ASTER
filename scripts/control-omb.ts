@@ -438,6 +438,10 @@ export async function launchVerificationServer(
       ...(extraProviders.includes("codex") ? { codex: {
         driver: "codex", displayName: "Verification Codex", config: { cli: fileURLToPath(new URL("../server/testing/fake-codex-app-server.ts", import.meta.url)) },
       } } : {}),
+      // Sealed like PATH (#2035): the default fleet adds Ollama, which would
+      // otherwise reach this machine's real local server on 127.0.0.1:11434.
+      // Port 9 (discard) refuses, so the fixture's Ollama is never available.
+      ollama: { driver: "ollama", config: { url: "http://127.0.0.1:9" } },
       claude: {
         driver: "claudeAgent",
         displayName: "Verification fixture",

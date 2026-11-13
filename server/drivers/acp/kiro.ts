@@ -28,10 +28,31 @@ export function kiroSignInCommand(): string {
   return `${CLI} login`;
 }
 
-/** `kiro-cli whoami` succeeds only for a signed-in account. */
+/** Whether `kiro-cli whoami --format json` describes a signed-in account.
+ * Kiro CLI 3.3.0 prints {"accountType":"SocialGoogle","provider":"Google",
+ * "email":…}; Builder ID / Identity Center logins carry other fields. Any
+ * account field counts; an empty or non-JSON answer with exit code 0 still
+ * counts when it says something (older CLIs print plain text). Nothing from
+ * the answer is kept or logged. */
+export function kiroWhoamiSignedIn(exitOk: boolean, stdout: string): boolean {
+  if (!exitOk) return false;
+  const text = stdout.trim();
+  if (!text) return false;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const account = parsed as Record<string, unknown>;
+    return ["email", "accountType", "provider", "userId", "startUrl", "username"].some((key) =>
+      typeof account[key] === "string" && (account[key] as string).trim() !== "");
+  } catch {
+    return !/not\s+(?:logged|signed)\s+in/i.test(text);
+  }
+}
+
 function whoami(cli: string, env: Record<string, string | undefined>): Promise<boolean> {
   return new Promise((resolve) => {
-    execCli(cli, ["whoami", "--format", "json"], { timeout: 8_000, maxBuffer: 65_536, env: env as NodeJS.ProcessEnv }, (error) => resolve(!error));
+    execCli(cli, ["whoami", "--format", "json"], { timeout: 8_000, maxBuffer: 65_536, env: env as NodeJS.ProcessEnv },
+      (error, stdout) => resolve(kiroWhoamiSignedIn(!error, stdout ?? "")));
   });
 }
 
@@ -65,10 +86,12 @@ const support: AcpSupport = {
     if (home) env.KIRO_HOME = home;
   },
   // Kiro offers its sign-in as an auth method only when signed out; that
-  // flow cannot run inside a background ACP session, so the snapshot (below)
-  // reports it and the person signs in from the Engines page instead.
+  // flow cannot run inside a background ACP session. Ride the CLI's own
+  // login instead: the pre-turn `whoami` check (isAuthenticated) already
+  // stops a signed-out turn with the sign-in note. ("fail" here would refuse
+  // every turn, signed in or not, since no method is ever picked.)
   pickAuthMethod: () => null,
-  authFailure: "fail",
+  authFailure: "continue",
   isAuthenticated: (env, config) => whoami(config.cli || CLI, env),
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };

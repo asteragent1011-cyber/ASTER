@@ -35,6 +35,7 @@ test("a flat ~/.aster becomes the default profile with every bot and chat intact
   mkdirSync(path.join(r, "memory-journal"), { recursive: true });
   mkdirSync(path.join(r, ".aster-server-child"), { recursive: true });
   writeFileSync(path.join(r, "aster-server.lease"), "lease");
+  writeFileSync(path.join(r, "supabase.json"), "{}");
   writeFileSync(path.join(r, "messages.db"), "sqlite bytes");
   writeFileSync(path.join(r, "groups.json"), "[]");
   writeFileSync(path.join(r, "bots.json"), JSON.stringify([{
@@ -52,7 +53,7 @@ test("a flat ~/.aster becomes the default profile with every bot and chat intact
   assert.equal(readFileSync(path.join(target, "workspaces", "koda", "notes.md"), "utf8"), "hello");
   assert.ok(existsSync(path.join(target, "memory-journal")));
   // the root keeps only the registry, the profiles folder and the lease
-  assert.deepEqual(readdirSync(r).sort(), [".aster-server-child", "aster-server.lease", "profiles", "profiles.json"]);
+  assert.deepEqual(readdirSync(r).sort(), [".aster-server-child", "aster-server.lease", "profiles", "profiles.json", "supabase.json"]);
   const [bot] = JSON.parse(readFileSync(path.join(target, "bots.json"), "utf8"));
   assert.equal(bot.cwd, path.join(target, "workspaces", "koda"));
   assert.equal(bot.legacyCwd, path.join(target, "task-workspaces", "x"));

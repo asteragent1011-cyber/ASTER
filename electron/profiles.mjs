@@ -30,6 +30,8 @@ const MAX_AVATAR = 32;
  * data-directory lease the desktop holds on the root while it migrates. */
 function staysInRoot(name) {
   return name === REGISTRY_NAME ||
+    name === "supabase.json" || // app-wide sign-in settings (supabase-auth.mjs)
+    name === "shared-auth" || // engine sign-ins every profile shares (server/engine-homes.ts)
     name === `${REGISTRY_NAME}.tmp` ||
     name === PROFILES_DIR_NAME ||
     name === ".aster-server-child" ||

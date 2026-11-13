@@ -1,10 +1,10 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { BUILT_IN_DRIVERS } from "../builtIn.ts";
-import { KiroAgentDriver, kiroHome, kiroSignInCommand } from "./kiro.ts";
+import { KiroAgentDriver, kiroHome, kiroSignInCommand, kiroWhoamiSignedIn } from "./kiro.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -18,7 +18,7 @@ function fakeKiro() {
   writeFileSync(cli, `#!/bin/sh
 case "$1" in
   --version) echo "kiro-cli 2.40.0" ;;
-  whoami) [ -f "\${KIRO_HOME:-$HOME/.kiro}/signed-in" ] && echo '{"email":"me@example.com"}' && exit 0; echo "Not logged in" >&2; exit 1 ;;
+  whoami) [ -f "\${KIRO_HOME:-$HOME/.kiro}/signed-in" ] && echo '{"accountType":"SocialGoogle","provider":"Google","email":"user@example.com"}' && exit 0; echo "Not logged in" >&2; exit 1 ;;
   *) exit 2 ;;
 esac
 `);
@@ -35,14 +35,15 @@ describe("Kiro over ACP", () => {
 
   it("keeps each profile's Kiro sessions in its own home, with the Mac's one Kiro login", () => {
     expect(kiroHome(null, "/data")).toBeNull();
-    expect(kiroHome("default", "/Users/me/.aster/profiles/default")).toBe("/Users/me/.aster/profiles/default/engine-homes/kiro");
+    expect(kiroHome("default", "/Users/me/.aster/profiles/default")).toBe(join("/Users/me/.aster/profiles/default", "engine-homes", "kiro"));
     expect(kiroHome("p-sam", "/Users/me/.aster/profiles/p-sam")).not.toBe(kiroHome("default", "/Users/me/.aster/profiles/default"));
     // no per-profile sign-in: Kiro keeps its login outside KIRO_HOME
     expect(kiroSignInCommand()).toBe("kiro-cli login");
     expect(KiroAgentDriver.install?.signInCommand).toBe("kiro-cli login");
   });
 
-  it("reports signed out, then ready, from `kiro-cli whoami`", async () => {
+  // The stand-in CLI is a POSIX shell script; Windows cannot run it as a binary.
+  it.skipIf(process.platform === "win32")("reports signed out, then ready, from `kiro-cli whoami`", async () => {
     const { dir, cli } = fakeKiro();
     const home = join(dir, "kiro-home");
     const instance = await KiroAgentDriver.create({
@@ -62,6 +63,23 @@ describe("Kiro over ACP", () => {
     } finally {
       await instance.dispose();
     }
+  });
+
+  it("reads Kiro CLI 3.3's whoami answer as signed in", () => {
+    expect(kiroWhoamiSignedIn(true, '{"accountType":"SocialGoogle","provider":"Google","email":"user@example.com"}\n')).toBe(true);
+    expect(kiroWhoamiSignedIn(true, '{"accountType":"BuilderId","userId":"u-123"}')).toBe(true);
+    expect(kiroWhoamiSignedIn(true, '{"startUrl":"https://example.awsapps.com/start"}')).toBe(true);
+    expect(kiroWhoamiSignedIn(true, "{}")).toBe(false);
+    expect(kiroWhoamiSignedIn(true, '{"email":""}')).toBe(false);
+    expect(kiroWhoamiSignedIn(true, "")).toBe(false);
+    expect(kiroWhoamiSignedIn(true, "Logged in as user@example.com")).toBe(true);
+    expect(kiroWhoamiSignedIn(true, "Not logged in")).toBe(false);
+    expect(kiroWhoamiSignedIn(false, '{"email":"user@example.com"}')).toBe(false);
+  });
+
+  it("does not refuse turns for want of an auth method: Kiro rides its own login", () => {
+    const source = readFileSync(new URL("./kiro.ts", import.meta.url), "utf8");
+    expect(source).toMatch(/pickAuthMethod: \(\) => null,\s*authFailure: "continue",/);
   });
 
   it("shows as unavailable, not broken, when kiro-cli is not installed", async () => {

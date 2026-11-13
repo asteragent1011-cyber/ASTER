@@ -82,7 +82,8 @@ import { acquireDataDirLease } from "./data-dir-lease.mjs";
 import { defaultDataDir, legacyDataDirs } from "./data-dir-migrate.mjs";
 import { createProfileSwitcher } from "./profile-switch.mjs";
 import { withHostBinDirs } from "./host-path.mjs";
-import { createProfileEmailSignIn, profileSignInURL, supabaseConfig } from "./profile-email-signin.mjs";
+import { createProfileEmailSignIn, profileSignInURL } from "./profile-email-signin.mjs";
+import { desktopSupabaseConfig, SUPABASE_FILE_NAME } from "./supabase-auth.mjs";
 import {
   createProfile,
   createUnlockLimiter,
@@ -3352,10 +3353,16 @@ function profileEmailSignIn() {
     root: profilesRoot(),
     // Supabase Auth when ASTER_SUPABASE_URL + ASTER_SUPABASE_ANON_KEY are
     // set; the emailed-code service (ASTER_ACCOUNTS_URL) otherwise.
-    supabase: supabaseConfig() ?? undefined,
+    supabase: appSupabaseConfig() ?? undefined,
     baseURL: profileSignInURL() || undefined,
   });
   return profileEmailSignInInstance;
+}
+
+/** ASTER_SUPABASE_URL / ASTER_SUPABASE_ANON_KEY from the environment, else
+ * ~/.aster/supabase.json (Finder and Dock launches see no shell exports). */
+function appSupabaseConfig() {
+  return desktopSupabaseConfig(path.join(profilesRoot(), SUPABASE_FILE_NAME));
 }
 
 // ── Supabase session per profile (multi-device sync) ──────────────────────
@@ -3397,7 +3404,7 @@ async function sendSupabaseSessionToServer({ forceRefresh = false } = {}) {
   const proc = serverProc;
   const profileId = activeProfileId;
   if (!proc || !profileId) return;
-  const config = supabaseConfig();
+  const config = appSupabaseConfig();
   let session = storedSupabaseSession(profileId);
   if (config && session && (forceRefresh || session.expiresAt - Date.now() < SUPABASE_REFRESH_EARLY_MS)) {
     try {
