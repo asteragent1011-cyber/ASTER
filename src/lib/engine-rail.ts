@@ -16,6 +16,9 @@ import type { InstanceInfo } from "@/state/store";
 export function configuredModelInstances(instances: readonly InstanceInfo[], selectedInstanceId?: string): InstanceInfo[] {
   return instances.filter((instance) =>
     instance.instanceId === selectedInstanceId
+      // Ollama stays on the rail while it is not running or has no models:
+      // its pane is where the person sees why and refreshes.
+      || instance.driverKind === "ollama"
       || (instance.snapshot.state === "available" && (instance.models.options.length > 0 || instance.snapshot.chatgptPlan === true)));
 }
 

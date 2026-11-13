@@ -599,6 +599,12 @@ interface ThreadState {
   activeLeafId: string | null;
 }
 
+/** Told after every bots.json write (server/sync/supabase-sync.ts). */
+let botsSavedListener: ((bots: BotRecord[]) => void) | null = null;
+export function onBotsSaved(listener: ((bots: BotRecord[]) => void) | null): void {
+  botsSavedListener = listener;
+}
+
 export class Store {
   bots: BotRecord[] = [];
   groups: GroupRecord[] = [];
@@ -1007,6 +1013,13 @@ export class Store {
       ...bot,
       tasks: bot.tasks?.map(({ busy: _taskBusy, activity: _taskActivity, turnStartedAt: _taskTurnStarted, ...task }) => persistedPin(task)),
     })), null, 2), { mode: 0o600 });
+    if (botsSavedListener) {
+      try {
+        botsSavedListener(bots);
+      } catch (error) {
+        console.warn(`[sync] could not queue saved bots: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
   }
 
   private saveGroups(groups: GroupRecord[] = this.groups, registerSections = true) {

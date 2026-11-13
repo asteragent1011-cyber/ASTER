@@ -8,7 +8,7 @@
 //
 // The update entry is the one item that reports progress in place, so it
 // keeps the menu open and re-labels itself as it works.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   Check,
@@ -19,11 +19,13 @@ import {
   RefreshCw,
   Settings as SettingsIcon,
   Smartphone,
+  UserRoundCog,
 } from "lucide-react";
 
 import { InitialsAvatar } from "./Avatar";
 import { DiscordIcon } from "./DiscordIcon";
 import { AboutDialog } from "./AboutDialog";
+import { ProfileSwitcherDialog } from "./ProfileSwitcherDialog";
 import { SidebarPopoverMenu, type SidebarMenuItem } from "./SidebarPopoverMenu";
 import { ShortcutHint } from "./ShortcutHint";
 import { phoneSettingsAction, useSidebarPhoneStatus } from "./SidebarPhoneButton";
@@ -32,6 +34,7 @@ import { useUpdaterState, type UpdaterState } from "@/lib/updater";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { FEEDBACK_URL, HELP_CENTER_URL, openExternalLink } from "@/lib/app-links";
+import { activeProfile, canSwitchAccount, useDesktopProfiles } from "@/lib/profiles";
 
 /** "Milind Soni" → "MS", "milind" → "M", "you@x.dev" → "Y", unset → "?" */
 export function profileInitials(profile?: { name?: string; email?: string }): string {
@@ -50,6 +53,28 @@ export function profileInitials(profile?: { name?: string; email?: string }): st
 /** The name shown on the row: the profile name, else the email, else "You". */
 export function profileLabel(profile?: { name?: string; email?: string }): string {
   return profile?.name?.trim() || profile?.email?.trim() || t("sidebar.profile.you");
+}
+
+/** "Switch account" in the account menu, right above Settings: present only
+ * in the desktop app with local profiles on (electron/profiles.mjs). Shows
+ * which profile is open so the person knows whose chats they are in. */
+export function switchAccountItem(
+  profiles: DesktopProfilesState | null,
+  open: () => void,
+): SidebarMenuItem | null {
+  if (!canSwitchAccount(profiles)) return null;
+  const current = activeProfile(profiles);
+  return {
+    key: "switch-account",
+    label: t("sidebar.menu.switchAccount"),
+    icon: <UserRoundCog size={18} />,
+    trailing: current ? (
+      <span className="max-w-[96px] truncate rounded-full bg-control px-2 py-0.5 text-[11.5px] text-ink-secondary" title={current.name}>
+        {current.name}
+      </span>
+    ) : undefined,
+    onSelect: open,
+  };
 }
 
 export type UpdatePhase =
@@ -192,7 +217,14 @@ export function SidebarProfileMenu({ compact = false }: { compact?: boolean } = 
   const phone = useSidebarPhoneStatus();
   const update = useUpdateItem();
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [profiles, refreshProfiles] = useDesktopProfiles();
+  const switchAccount = switchAccountItem(profiles, () => {
+    void refreshProfiles();
+    setSwitcherOpen(true);
+  });
   const triggerRef = useRef<HTMLSpanElement>(null);
+  const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
 
   const profile = state.config?.profile;
   const name = profileLabel(profile);
@@ -208,6 +240,7 @@ export function SidebarProfileMenu({ compact = false }: { compact?: boolean } = 
         ) : undefined,
       onSelect: () => dispatch(phoneSettingsAction()),
     },
+    ...(switchAccount ? [switchAccount] : []),
     {
       key: "settings",
       label: t("sidebar.menu.settings"),
@@ -282,6 +315,12 @@ export function SidebarProfileMenu({ compact = false }: { compact?: boolean } = 
         )}
       />
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
+      <ProfileSwitcherDialog
+        open={switcherOpen}
+        onClose={closeSwitcher}
+        state={profiles}
+        onChanged={() => void refreshProfiles()}
+      />
     </>
   );
 }

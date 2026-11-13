@@ -1,11 +1,18 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname, uptime } from "node:os";
 import { join } from "node:path";
 
-const LEASE_NAME = "openmausbot-server.lease";
-const DELEGATED_CHILD_DIR = ".openmausbot-server-child";
+import { migrateLegacyDataDir } from "./data-dir-migrate.mjs";
+
+const LEASE_NAME = "aster-server.lease";
+const DELEGATED_CHILD_DIR = ".aster-server-child";
+// Names an OpenMausBot-era build leased under. A build that predates the
+// rename only knows these, so a live owner of either still excludes this one;
+// a dead owner's records are swept so they stop showing in the data folder.
+const LEGACY_LEASE_NAME = "openmausbot-server.lease";
+const LEGACY_DELEGATED_CHILD_DIR = ".openmausbot-server-child";
 // This is an internal, parent-to-utility-process capability. Callers must get
 // it from utilityServerLeaseEnvironment(); neither its name nor its token is part
 // of the public configuration surface.
@@ -342,21 +349,16 @@ function validateDataDir(dataDir) {
   return dataDir;
 }
 
-function prepareDataDir(dataDir, legacyDataDir) {
+function prepareDataDir(dataDir, legacyDataDirs) {
   validateDataDir(dataDir);
-  if (legacyDataDir !== undefined) {
-    validateDataDir(legacyDataDir);
+  if (legacyDataDirs !== undefined) {
+    for (const legacy of legacyDataDirs) validateDataDir(legacy);
     // Preserve the server's pre-rename migration order. Acquiring the new
     // directory first would create it and make the later one-time rename a
-    // no-op, presenting an existing user with an empty workspace.
-    if (!existsSync(dataDir) && existsSync(legacyDataDir)) {
-      try {
-        renameSync(legacyDataDir, dataDir);
-      } catch {
-        // Match the established migration: cross-device/busy falls through
-        // to a fresh directory, while the untouched legacy data remains.
-      }
-    }
+    // no-op, presenting an existing user with an empty workspace. A failed
+    // rename (cross-device/busy) falls through to a fresh directory, while
+    // the untouched legacy data remains.
+    migrateLegacyDataDir(dataDir, legacyDataDirs);
   }
   try {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -364,6 +366,44 @@ function prepareDataDir(dataDir, legacyDataDir) {
     throw leaseError("ASTER cannot create its data directory.", error);
   }
   return join(dataDir, LEASE_NAME);
+}
+
+/**
+ * An OpenMausBot-era build still running against this folder (the old name
+ * is a link to it after the move) holds only the old lease names. Refuse
+ * while it is alive; once it is gone, remove its lease, reaper records and
+ * empty child folder so they stop cluttering the data folder.
+ */
+function retireLegacyLease(dataDir) {
+  for (const path of [join(dataDir, LEGACY_LEASE_NAME), join(dataDir, LEGACY_DELEGATED_CHILD_DIR, LEGACY_LEASE_NAME)]) {
+    let owner;
+    try {
+      owner = readOwner(path);
+    } catch {
+      // An unreadable record from an old build proves nothing either way;
+      // leave it, and the new lease protocol alone decides.
+      continue;
+    }
+    if (!owner) continue;
+    if (!sameMachine(owner)) {
+      throw leaseError(
+        `This ASTER data directory is still owned by an older ASTER on another machine. Lease record: ${JSON.stringify(path)}.${otherMachineAdvice(path)}`,
+      );
+    }
+    if (ownerIsAlive(owner)) {
+      throw leaseError(
+        `An older ASTER is still using this data directory (process ${owner.pid}). Quit it first, then start again.`,
+      );
+    }
+    try { unlinkSync(path); } catch { /* already gone */ }
+  }
+  let entries = [];
+  try { entries = readdirSync(dataDir); } catch { /* nothing to sweep */ }
+  for (const name of entries) {
+    if (!name.startsWith(`${LEGACY_LEASE_NAME}.reap-`)) continue;
+    try { unlinkSync(join(dataDir, name)); } catch { /* best effort */ }
+  }
+  try { rmdirSync(join(dataDir, LEGACY_DELEGATED_CHILD_DIR)); } catch { /* absent or not empty */ }
 }
 
 function assertNoLiveDelegatedChild(dataDir) {
@@ -445,8 +485,11 @@ function validateChildDelegation(dataDir, encoded) {
 }
 
 function acquireDataDirLeaseInternal(dataDir, options = {}) {
-  const leasePath = prepareDataDir(dataDir, options.legacyDataDir);
-  if (options.guardDelegatedChild !== false) assertNoLiveDelegatedChild(dataDir);
+  const leasePath = prepareDataDir(dataDir, options.legacyDataDirs);
+  if (options.guardDelegatedChild !== false) {
+    retireLegacyLease(dataDir);
+    assertNoLiveDelegatedChild(dataDir);
+  }
   const owner = {
     version: 1,
     pid: process.pid,
@@ -523,7 +566,7 @@ function acquireDataDirLeaseInternal(dataDir, options = {}) {
   });
 }
 
-/** Claim exclusive ownership of one persistent OpenMausBot data directory. */
+/** Claim exclusive ownership of one persistent ASTER data directory. */
 export function acquireDataDirLease(dataDir, options = {}) {
   return acquireDataDirLeaseInternal(dataDir, options);
 }

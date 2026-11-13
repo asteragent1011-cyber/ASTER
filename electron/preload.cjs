@@ -373,6 +373,26 @@ const bridge = {
     activity: id => ipcRenderer.invoke("sharing:activity", id),
   },
   confirm: message => ipcRenderer.invoke("dialog:confirm", message),
+  /** Local profiles (electron/profiles.mjs). Local page only: deliberately
+   * absent from REMOTE_SAFE, so a remote server's page never sees, switches
+   * or deletes this Mac's profiles. Passcode hashes never cross the bridge. */
+  profiles: {
+    list: () => ipcRenderer.invoke("profiles:list"),
+    create: input => ipcRenderer.invoke("profiles:create", input),
+    switch: (id, passcode) => ipcRenderer.invoke("profiles:switch", id, passcode),
+    unlock: (id, passcode) => ipcRenderer.invoke("profiles:unlock", id, passcode),
+    update: (id, changes) => ipcRenderer.invoke("profiles:update", id, changes),
+    delete: (id, passcode) => ipcRenderer.invoke("profiles:delete", id, passcode),
+    setSharedClaudeToken: token => ipcRenderer.invoke("profiles:set-shared-claude-token", token),
+    emailStart: email => ipcRenderer.invoke("profiles:email-start", email),
+    findOrCreateByEmail: (email, code) => ipcRenderer.invoke("profiles:findOrCreateByEmail", email, code),
+    linkEmail: (email, code) => ipcRenderer.invoke("profiles:linkEmail", email, code),
+    setPinAfterEmail: (id, pin) => ipcRenderer.invoke("profiles:set-pin-after-email", id, pin),
+    accountStart: input => ipcRenderer.invoke("profiles:account-start", input),
+    accountWait: ticket => ipcRenderer.invoke("profiles:account-wait", ticket),
+    accountCancel: ticket => ipcRenderer.invoke("profiles:account-cancel", ticket),
+    accountSignOut: () => ipcRenderer.invoke("profiles:account-signout"),
+  },
 };
 
 contextBridge.exposeInMainWorld(

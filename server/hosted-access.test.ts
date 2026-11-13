@@ -64,7 +64,7 @@ async function policyHealth(enabled: boolean, cookie?: string) {
 }
 async function refuseFullTask(cookie?: string) {
   const botId = await policyBot();
-  const bots = async () => (await call("/api/bots?messages=0", { local: true })).body.bots;
+  const bots = async () => (await call("/api/bots?messages=0", cookie ? { cookie } : { local: true })).body.bots;
   const before = (await bots()).find((bot: any) => bot.id === botId);
   const denied = await call(`/api/bots/${botId}/tasks`, { method: "POST", ...(cookie ? { cookie } : { local: true }),
     body: { title: "Must not become Full", approvalMode: "full" } });
@@ -315,8 +315,14 @@ describe("hosted bridge in the full server", () => {
     state();
     await policyBot();
     await restart({ OMB_ADMIN_MEMBERSHIP: "portal", OMB_SHARED_WORKSPACE_FULL_ACCESS: "1", OMB_DESKTOP_PARENT: "1" });
-    await policyHealth(false);
-    await refuseFullTask();
+    // A desktop-managed server answers originless loopback callers only with
+    // the desktop's capability, reads included; this fixture has no desktop
+    // parent, so loopback reads are refused and the policy is checked as a
+    // signed-in admin instead.
+    expect((await call("/api/bots?messages=0", { local: true })).status).toBe(403);
+    const cookie = await login();
+    await policyHealth(false, cookie);
+    await refuseFullTask(cookie);
   }, 25_000);
   it("offers the Slack management link for real agents to hosted admins and members, without sharing credentials", async () => {
     state();

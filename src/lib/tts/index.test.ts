@@ -99,6 +99,50 @@ describe("Speaker lifecycle", () => {
   });
 });
 
+describe("Speaker without a voice provider", () => {
+  class FakeUtterance {
+    static latest: FakeUtterance | null = null;
+    voice: unknown = null;
+    onstart: (() => void) | null = null;
+    onend: (() => void) | null = null;
+    onerror: ((event: { error: string }) => void) | null = null;
+    constructor(public text: string) { FakeUtterance.latest = this; }
+  }
+
+  beforeEach(() => {
+    FakeUtterance.latest = null;
+    vi.restoreAllMocks();
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) =>
+      String(input).endsWith("/prepare")
+        ? json({ ready: false, utterances: ["Hi there."] })
+        : new Response(null, { status: 500 })));
+  });
+
+  it("falls back to the system voice when asked, instead of staying silent", async () => {
+    const synth = { speak: vi.fn(() => { FakeUtterance.latest?.onstart?.(); FakeUtterance.latest?.onend?.(); }), cancel: vi.fn(), getVoices: () => [] };
+    vi.stubGlobal("window", { speechSynthesis: synth, SpeechSynthesisUtterance: FakeUtterance });
+    const speaker = new Speaker();
+
+    await speaker.speak("Hi there.", { botId: "bot", systemVoiceFallback: true });
+
+    expect(synth.speak).toHaveBeenCalledTimes(1);
+    expect(FakeUtterance.latest?.text).toBe("Hi there.");
+    expect(speaker.state).toEqual({ status: "idle" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps reporting the setup error without the fallback", async () => {
+    const synth = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [] };
+    vi.stubGlobal("window", { speechSynthesis: synth, SpeechSynthesisUtterance: FakeUtterance });
+    const speaker = new Speaker();
+
+    await speaker.speak("Hi there.");
+
+    expect(synth.speak).not.toHaveBeenCalled();
+    expect(speaker.state.error).toMatch(/Set up a voice provider/);
+  });
+});
+
 describe("external voice claims", () => {
   beforeEach(() => {
     FakeAudio.latest = null;

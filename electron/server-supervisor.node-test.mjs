@@ -163,3 +163,29 @@ test("repeated quit requests join the exact same child cleanup", async (t) => {
   await f.tick(1000);
   assert.equal(f.children.length, 1);
 });
+
+test("switching profiles stops the child without a recovery restart and accepts a new one", async (t) => {
+  const f = fixture(t);
+  const first = f.spawn();
+  f.supervisor.ready(first);
+  assert.equal(await f.supervisor.stopCurrent(), true);
+  assert.deepEqual(f.events.slice(-2), [["unavailable"], ["stop", first]]);
+  assert.equal(f.supervisor.isCurrent(first), false);
+  // the deliberate exit schedules no recovery
+  await f.tick(1_000);
+  assert.equal(f.children.length, 1);
+  // the next profile's child is owned and supervised like any other
+  const second = f.spawn();
+  assert.equal(f.supervisor.ready(second), true);
+  second.emit("exit", 1);
+  await f.tick(10);
+  assert.equal(f.children.length, 2 + 1, "a crash of the new child still recovers");
+});
+
+test("after quit, stopCurrent is inert", async (t) => {
+  const f = fixture(t);
+  const first = f.spawn();
+  await f.supervisor.shutdown();
+  assert.equal(await f.supervisor.stopCurrent(), false);
+  assert.throws(() => f.supervisor.watch(first));
+});

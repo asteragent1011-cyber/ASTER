@@ -1,10 +1,13 @@
 // Config + data dirs. One file, ~/.openmausbot/config.json, env fallbacks:
 //   { "xai": {"key":"xai-…"}, "composio": {"apiKey":"ak_…"}, "box": {"token":"…"},
 //     "instances": { "<instanceId>": {"driver":"grok", …} } }
-import { readFileSync, mkdirSync, existsSync, renameSync } from "node:fs";
+import { readFileSync, mkdirSync, existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { defaultDataDir, legacyDataDirs, migrateLegacyDataDir } from "../electron/data-dir-migrate.mjs";
+import { activeProfileDataDir } from "../electron/profiles.mjs";
+import { prepareEngineHomes } from "./engine-homes.ts";
 import { normalizeImageGenerationUrl, type ImageGenerationConfig } from "../shared/image-generation.ts";
 
 import { writeFileAtomic } from "./atomic.ts";
@@ -445,6 +448,19 @@ const appConfigSchema = z.object({
   vps: vpsConfigSchema.optional(),
   /** Optional OpenCode key; persisted write-only and passed only to its child. */
   opencodeGo: z.object({ apiKey: optionalText }).optional(),
+  /** Retell AI voice calls (the chat header phone button). `apiKey` is
+   * write-only like every credential and is only ever sent to Retell by the
+   * harness; `agentId` is the Retell agent the call talks to — a setting,
+   * not a secret. */
+  retell: z.object({
+    apiKey: optionalText,
+    agentId: z
+      .string()
+      .trim()
+      .max(128)
+      .refine((value) => !value || /^agent_[A-Za-z0-9]+$/.test(value), "the Retell agent id looks like agent_…")
+      .optional(),
+  }).optional(),
   /** Voice settings and the selected voice id. `provider` picks the
    * engine: "elevenlabs" (default; needs `key`), "fish" (needs its own
    * `fishKey`), "system" (the Mac's built-in voices, no key), or
@@ -596,6 +612,7 @@ export interface AppConfig {
   /** A named host from the user's SSH config. Authentication stays with SSH. */
   vps?: { sshAlias?: string };
   opencodeGo?: { apiKey?: string };
+  retell?: { apiKey?: string; agentId?: string };
   tts?: { key?: string; fishKey?: string; voice?: string; provider?: "elevenlabs" | "fish" | "system" | "chatterbox" | "xai"; baseUrl?: string; model?: string };
   /** The decision model; see the schema above and server/decider. */
   decider?: { enabled?: boolean; provider?: "jev" | "clef-flash" | "ollama" | "off"; key?: string; accountId?: string; cloudflareAccountId?: string; cloudflareToken?: string; baseUrl?: string; jobs?: { roomRouting?: boolean }; clefEngine?: "ollama" | "clef-flash"; ollamaUrl?: string; ollamaModel?: string };
@@ -915,6 +932,7 @@ export const FLEET_NEUTRAL_KEYS: ReadonlySet<string> = new Set([
   "profile",
   "language",
   "tts",
+  "retell",
   // no engine reads it: the harness asks it before a turn starts
   "decider",
   "imageGen",
@@ -937,22 +955,64 @@ export function providerReloadKeys(patch: object): string[] {
 }
 
 // ASTER_DATA_DIR or OMB_DATA_DIR isolates test/soak rigs from the user's real fleet.
-export const DATA_DIR = process.env.ASTER_DATA_DIR ?? process.env.OMB_DATA_DIR ?? join(homedir(), ".openmausbot");
-const LEGACY_DATA_DIR = join(homedir(), ".opengrokbot");
+// The default is ~/.aster; ensureDirs() moves an older ~/.openmausbot or
+// ~/.opengrokbot there (electron/data-dir-migrate.mjs).
+// Once the desktop has set up profiles (~/.aster/profiles.json), the default
+// is the active profile's folder, ~/.aster/profiles/<id>, so the CLI and a dev
+// server open the same profile the app last opened (electron/profiles.mjs).
+const DEFAULT_DATA_DIR = process.env.ASTER_DATA_DIR === undefined && process.env.OMB_DATA_DIR === undefined;
+const DEFAULT_PROFILE = DEFAULT_DATA_DIR ? activeProfileDataDir(defaultDataDir(homedir())) : null;
+export const DATA_DIR = process.env.ASTER_DATA_DIR ?? process.env.OMB_DATA_DIR ?? DEFAULT_PROFILE?.dir ?? defaultDataDir(homedir());
+/** The local profile this server serves: named by the desktop that started
+ * it (ASTER_PROFILE_ID), or found in the registry for a default start. Null
+ * for a flat or explicitly chosen folder (dev rigs, tests, self-hosting),
+ * which keep the machine's shared engine homes exactly as before. */
+export const PROFILE_ID: string | null = process.env.ASTER_PROFILE_ID?.trim() || DEFAULT_PROFILE?.id || null;
 export const EVENTS_DIR = join(DATA_DIR, "events");
+
+/** Older names of this data folder that now link to it (the ~/.openmausbot
+ * link left by the move to ~/.aster). Paths written before the move — image
+ * tags in old transcripts, for one — still name the old folder; a check that
+ * compares paths lexically accepts these as the same folder. Only a link that
+ * really resolves to DATA_DIR counts. */
+export function dataDirAliases(dataDir = DATA_DIR, home = homedir()): string[] {
+  let canonical: string;
+  try {
+    canonical = realpathSync(dataDir);
+  } catch {
+    return [];
+  }
+  // The profile a flat ~/.aster became (profiles/default): paths saved
+  // before that move name ~/.aster itself, or a legacy link to it.
+  const root = defaultDataDir(home);
+  let flatRoot: string | null = null;
+  try {
+    const profile = activeProfileDataDir(root);
+    if (profile?.migratedRoot && realpathSync(profile.dir) === canonical) flatRoot = realpathSync(root);
+  } catch {
+    flatRoot = null;
+  }
+  const links = legacyDataDirs(home).filter((legacy) => {
+    try {
+      if (!lstatSync(legacy).isSymbolicLink()) return false;
+      const target = realpathSync(legacy);
+      return target === canonical || (flatRoot !== null && target === flatRoot);
+    } catch {
+      return false;
+    }
+  });
+  return flatRoot ? [root, ...links] : links;
+}
 export const NATIVE_DIR = join(DATA_DIR, "native");
 
 export function ensureDirs() {
-  // one-time migration from the pre-rename data dir — bots, transcripts,
-  // config and keys all carry over
-  if (!existsSync(DATA_DIR) && existsSync(LEGACY_DATA_DIR)) {
-    try {
-      renameSync(LEGACY_DATA_DIR, DATA_DIR);
-    } catch {
-      /* cross-device or busy — fall through to a fresh dir */
-    }
-  }
+  // one-time migration from a pre-rename data dir — bots, transcripts,
+  // config and keys all carry over. Only for the default location: an
+  // explicit data dir is a test rig or a deliberate choice.
+  if (DEFAULT_DATA_DIR && !DEFAULT_PROFILE) migrateLegacyDataDir(DATA_DIR, legacyDataDirs(homedir()));
   for (const dir of [DATA_DIR, EVENTS_DIR, NATIVE_DIR]) mkdirSync(dir, { recursive: true });
+  // A profile's engine CLIs get homes inside its own folder (engine-homes.ts).
+  prepareEngineHomes({ dataDir: DATA_DIR, profileId: PROFILE_ID });
   migrateLegacyFeatureFlags();
 }
 
@@ -1040,6 +1100,9 @@ export function loadConfig(): AppConfig {
   if (process.env.BOX_TOKEN !== undefined) cfg.box.token = process.env.BOX_TOKEN;
   cfg.opencodeGo = { ...cfg.opencodeGo };
   if (process.env.OPENCODE_API_KEY !== undefined) cfg.opencodeGo.apiKey = process.env.OPENCODE_API_KEY;
+  cfg.retell = { ...cfg.retell };
+  if (process.env.RETELL_API_KEY !== undefined) cfg.retell.apiKey = process.env.RETELL_API_KEY;
+  if (process.env.RETELL_AGENT_ID !== undefined) cfg.retell.agentId = process.env.RETELL_AGENT_ID;
   cfg.tts = { ...cfg.tts };
   if (process.env.OMB_TTS_KEY !== undefined) cfg.tts.key = process.env.OMB_TTS_KEY;
   // A preset ElevenLabs voice (Cloud Pro sets one) is only a default: a voice or
@@ -1088,6 +1151,7 @@ export function syncCredentialEnv(patch: Partial<Omit<AppConfig, "threads" | "ne
     [patch.box?.token, "BOX_TOKEN"],
     [patch.opencodeGo?.apiKey, "OPENCODE_API_KEY"],
     [patch.tts?.key, "OMB_TTS_KEY"],
+    [patch.retell?.apiKey, "RETELL_API_KEY"],
     [patch.tts?.fishKey, "OMB_FISH_AUDIO_API_KEY"],
     [patch.decider?.key, "OMB_JEV_API_KEY"],
     [patch.decider?.cloudflareToken, "CLOUDFLARE_API_TOKEN"],
@@ -1108,6 +1172,7 @@ export function syncCredentialEnv(patch: Partial<Omit<AppConfig, "threads" | "ne
     [patch.openaiCompat?.provider, "OPENAI_COMPAT_PROVIDER"],
     [patch.decider?.accountId, "CLOUDFLARE_ACCOUNT_ID"],
     [patch.decider?.provider, "DECIDER_PROVIDER"],
+    [patch.retell?.agentId, "RETELL_AGENT_ID"],
   ];
   for (const [value, name] of settings) {
     if (value === undefined) continue;
@@ -1122,6 +1187,18 @@ export function syncCredentialEnv(patch: Partial<Omit<AppConfig, "threads" | "ne
  * secret receives it through instanceConfigs() narrowing, and to every other
  * child these are someone else's keys riding along in `...process.env`. */
 export const WORKSPACE_CREDENTIAL_ENV = [
+  // The Claude sign-in shared by every local profile (electron/profiles.mjs);
+  // the Claude driver alone maps it onto CLAUDE_CODE_OAUTH_TOKEN.
+  "ASTER_SHARED_CLAUDE_OAUTH_TOKEN",
+  // Supabase sync/sign-in settings: the session itself only ever travels
+  // over the desktop's private port, and none of this is an engine's to see.
+  "ASTER_SUPABASE_URL",
+  "ASTER_SUPABASE_ANON_KEY",
+  "SUPABASE_URL",
+  "SUPABASE_ANON_KEY",
+  "SUPABASE_ACCESS_TOKEN",
+  "SUPABASE_SERVICE_ROLE_KEY",
+  "ASTER_ACCOUNTS_URL",
   "XAI_API_KEY",
   "MISTRAL_API_KEY",
   "OMB_ANTHROPIC_API_KEY",
@@ -1134,6 +1211,7 @@ export const WORKSPACE_CREDENTIAL_ENV = [
   "OPENCODE_API_KEY",
   "OMB_TTS_KEY",
   "OMB_FISH_AUDIO_API_KEY",
+  "RETELL_API_KEY",
   "OMB_JEV_API_KEY",
   "CLOUDFLARE_API_TOKEN",
   "CLOUDFLARE_ACCOUNT_ID",
@@ -1236,7 +1314,7 @@ export function saveConfig(
   // back after we have successfully recognized the legacy list.
   const storedProfiles = storedBrowserProfilesSchema.safeParse(disk.browserProfiles);
   if (storedProfiles.success) disk.browserProfiles = storedProfiles.data;
-  for (const key of ["xai", "anthropic", "mistral", "openaiCompat", "composio", "box", "opencodeGo", "tts", "decider", "imageGen", "profile", "rooms", "threads", "context", "memory", "localVm", "features", "cloudOverflow", "budgets", "billing", "decisions", "onboarding", "browserEngine", "newBots"] as const) {
+  for (const key of ["xai", "anthropic", "mistral", "openaiCompat", "composio", "box", "opencodeGo", "retell", "tts", "decider", "imageGen", "profile", "rooms", "threads", "context", "memory", "localVm", "features", "cloudOverflow", "budgets", "billing", "decisions", "onboarding", "browserEngine", "newBots"] as const) {
     const section = checkedPatch[key];
     if (!section) continue;
     const current = jsonObjectSchema.safeParse(disk[key]);
@@ -1535,6 +1613,9 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
     qwen: { driver: "qwenAgent" },
     hermes: { driver: "hermesAgent" },
     pi: { driver: "piAgent" },
+    // Local models run directly (server/drivers/ollama.ts), and Kiro over ACP.
+    ollama: { driver: "ollama" },
+    kiro: { driver: "kiroAgent" },
   };
   const CUSTOM_ONLY = {
     qwen: { driver: "qwenAgent" },
@@ -1549,6 +1630,8 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
     cursor: { driver: "cursorAgent" },
     openaiCompat: { driver: "openai-compat" },
     mistral: { driver: "mistral" },
+    ollama: { driver: "ollama" },
+    kiro: { driver: "kiroAgent" },
     ...CUSTOM_ONLY,
   } as const;
   const configured = cfg.instances && Object.keys(cfg.instances).length ? cfg.instances : null;

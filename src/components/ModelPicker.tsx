@@ -76,6 +76,13 @@ export function offersLocalModels(instance: InstanceInfo | undefined, localCount
   return localCount > 0 || (instance.driverKind === "claudeAgent" && !needsCli(instance) && !instance.policy);
 }
 
+/** The direct local-model engine (Ollama) that "Use a local model" opens,
+ * unless the rail is already on it. Null when none is set up. */
+export function directLocalEngine(instances: readonly InstanceInfo[], current: InstanceInfo | undefined): InstanceInfo | null {
+  if (current?.driverKind === "ollama") return null;
+  return instances.find((instance) => instance.driverKind === "ollama") ?? null;
+}
+
 /** The others capitalize cleanly; "xhigh" would read "Xhigh". */
 export function effortLabel(level: EffortLevel): string {
   return level === "xhigh" ? "X-High" : level[0].toUpperCase() + level.slice(1);
@@ -601,6 +608,9 @@ export function ModelPicker({
       : needsCli(railInstance) || needsSignIn(railInstance)
     : false;
   const canOpenCustom = Boolean(railInstance && !needsCli(railInstance));
+  // "Use a local model" goes straight to the Ollama engine when there is one.
+  const directLocal = directLocalEngine(pickerInstances, railInstance);
+  const localEntryCount = directLocal ? directLocal.models.options.length : custom.length;
   const canReturnToOfficial = official.length > 0 && !isCustomOnly(railInstance);
   const lookingForLocal = Boolean(railInstance && probingLocal === railInstance.instanceId);
   const lookingForLocalStatus = (
@@ -938,24 +948,26 @@ export function ModelPicker({
                   />
                 )}
 
-                {pane === "main" && offersLocalModels(railInstance, custom.length) && (
+                {pane === "main" && (offersLocalModels(railInstance, custom.length) || Boolean(directLocal)) && (
                   <button
                     type="button"
                     data-model-local-entry
                     aria-label={
-                      custom.length > 0
-                        ? t("model.useLocalCount", { count: custom.length })
+                      localEntryCount > 0
+                        ? t("model.useLocalCount", { count: localEntryCount })
                         : t("model.useLocal")
                     }
-                    disabled={!canOpenCustom}
-                    onClick={() => openLocalModels(railInstance)}
+                    disabled={!directLocal && !canOpenCustom}
+                    // Local models run directly on Ollama when it is set up,
+                    // never routed through this engine's CLI.
+                    onClick={() => (directLocal ? selectRail(directLocal) : openLocalModels(railInstance))}
                     className="flex w-full shrink-0 items-center justify-between gap-2 border-t border-hairline/40 px-4 py-3 text-left text-[12.5px] font-medium text-ink hover:bg-control/60 disabled:cursor-not-allowed disabled:text-ink-secondary/40 disabled:hover:bg-transparent"
                   >
                     <span>{t("model.useLocal")}</span>
                     <span className="flex items-center gap-2">
-                      {custom.length > 0 && (
+                      {localEntryCount > 0 && (
                         <span className="rounded-full bg-inset px-2 py-0.5 text-[10.5px] text-ink-secondary">
-                          {t("model.available", { count: custom.length })}
+                          {t("model.available", { count: localEntryCount })}
                         </span>
                       )}
                       <ChevronRight size={14} className="text-ink-secondary" />

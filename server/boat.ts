@@ -1267,7 +1267,7 @@ export async function provisionBoat(cfg: AppConfig, botId: string, _botName: str
   const credentialEnv = boatCredentialEnv(cfg);
   cfg = snapshotBoatConfig(cfg);
   if (!boatConfigured(cfg)) {
-    throw new Error('box provider not enabled — add {"box":{"token":"…"}} to ~/.openmausbot/config.json');
+    throw new Error('box provider not enabled — add {"box":{"token":"…"}} to ~/.aster/config.json');
   }
   await finishPriorDeletionBeforeProvision(cfg, botId);
   const vmName = await boatNameFor(botId);

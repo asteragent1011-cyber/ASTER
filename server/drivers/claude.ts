@@ -50,6 +50,7 @@ import { appendNative } from "./native.ts";
 import { permissionCommand, permissionLaunchCwd } from "./permission-command.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { extractMcpImages } from "../mcp-tool-images.ts";
+import { hostClaudeAccessToken } from "../host-claude-login.ts";
 import {
   ASK_USER_QUESTION_TOOL,
   askQuestionSummary,
@@ -193,6 +194,17 @@ function claudeEnvironment(
     }
   } else if (env.CLAUDE_CONFIG_DIR) {
     env.CLAUDE_CONFIG_DIR = resolveClaudeConfigDir(undefined, env);
+  }
+  // A local profile's Claude home starts signed out: the CLI keys its
+  // Keychain login by config folder (server/engine-homes.ts). The sign-in
+  // every profile shares arrives as a workspace credential and becomes the
+  // CLI's OAuth token here, for the profile's default account only; a
+  // named account (configDir) keeps its own login.
+  // A pasted shared token wins; otherwise the Mac's own Claude login, lent
+  // to a profile's isolated config folder (host-claude-login.ts).
+  const sharedToken = source.ASTER_SHARED_CLAUDE_OAUTH_TOKEN?.trim() || hostClaudeAccessToken() || undefined;
+  if (sharedToken && !configDir?.trim() && !env.CLAUDE_CODE_OAUTH_TOKEN) {
+    env.CLAUDE_CODE_OAUTH_TOKEN = sharedToken;
   }
   delete env.CLAUDECODE;
   delete env.CLAUDE_CODE_ENTRYPOINT;

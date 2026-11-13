@@ -135,7 +135,7 @@ test("startup delivers a pending Cloud link before default navigation", () => {
   const startup = between("  let restoredOrganizationEntry = false;", "  // Reconcile incomplete setup");
   const delivered = startup.indexOf("const deliveredCloudEntry = await cloudEntry.ready();");
   assert.ok(delivered > startup.indexOf("await deliverOrganizationEntry()"));
-  assert.ok(delivered < startup.indexOf("createWindow()"));
+  assert.ok(delivered < startup.indexOf("createWindow({ unlocked: true })"));
   assert.ok(main.indexOf("cloudAccountStarted = ensureCloudAccount().start()") < main.indexOf("  let restoredOrganizationEntry = false;"),
     "the saved sign-in starts restoring before the link is delivered");
 });
@@ -145,7 +145,8 @@ test("the Cloud entry checks the owned server, waits for the saved sign-in, and 
   const guard = entry.indexOf("if (!serverReady) throw new Error(");
   const restored = entry.indexOf("await Promise.race([cloudAccountStarted, ");
   assert.ok(guard !== -1 && restored > guard);
-  for (const action of ["createWindow(", "persistEnvironments(", "win.webContents.send(", "win.loadURL("]) {
+  // openMainWindow( creates the window (behind the profile PIN gate when one applies).
+  for (const action of ["openMainWindow(", "persistEnvironments(", "win.webContents.send(", "win.loadURL("]) {
     assert.ok(entry.indexOf(action) > restored, `${action} must follow the server guard and the restore`);
   }
   assert.ok(entry.indexOf("if (desktopRemoteAccess) throw") < guard, "companion client mode is not changed by the link");

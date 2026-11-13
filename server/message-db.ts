@@ -21,6 +21,7 @@ import type { Message } from "./store.ts";
 import type { UsageTrigger } from "./usage-ledger.ts";
 import { MessageSearchWorker } from "./message-search-worker.ts";
 import { searchMessagesInDatabase, type SearchHit } from "./message-search-query.ts";
+import { ensureSyncSchema } from "./sync/supabase-sync.ts";
 export type { SearchHit } from "./message-search-query.ts";
 
 const DB_FILE = () => join(DATA_DIR, "messages.db");
@@ -79,7 +80,35 @@ function open(): DatabaseSync {
   `);
   ensureRecallIndex(db);
   ensureMemoryIndex(db);
+  // Sync outbox/cursors (server/sync/supabase-sync.ts), busy timeout and the
+  // user_version schema stamp.
+  ensureSyncSchema(db);
   return db;
+}
+
+// Writes the sync engine mirrors to Supabase. Listeners must never throw
+// into a write: a failed enqueue leaves the local write as it was.
+type MessageWriteListener = (threadId: string, message: Message) => void;
+type MemoryWriteListener = (botId: string, path: string, removed: boolean) => void;
+let messageWriteListener: MessageWriteListener | null = null;
+let memoryWriteListener: MemoryWriteListener | null = null;
+export function onMessageWrite(listener: MessageWriteListener | null): void {
+  messageWriteListener = listener;
+}
+export function onMemoryWrite(listener: MemoryWriteListener | null): void {
+  memoryWriteListener = listener;
+}
+function notify(run: () => void): void {
+  try {
+    run();
+  } catch (error) {
+    console.warn(`[sync] could not queue a local change: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** This profile's database, for the sync engine's own tables. */
+export function messageDatabase(): DatabaseSync {
+  return db();
 }
 
 // The bot's memory files — MEMORY.md, memory/<topic>.md, memory/log/<day>.md
@@ -441,6 +470,11 @@ export function insertMessage(threadId: string, message: Message): void {
   db()
     .prepare(UPSERT_MESSAGE)
     .run(threadId, message.id, message.at, message.role, message.kind, message.text ?? null, JSON.stringify(message));
+  if (messageWriteListener) notify(() => messageWriteListener!(threadId, message));
+}
+
+export function hasMessage(threadId: string, id: string): boolean {
+  return Boolean(db().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND id = ?").get(threadId, id));
 }
 
 /** A backup may only populate a fresh thread, never replace a transcript. */
@@ -467,6 +501,7 @@ export function updateMessage(threadId: string, message: Message): void {
   db()
     .prepare("UPDATE messages SET at = ?, role = ?, kind = ?, text = ?, json = ? WHERE thread_id = ? AND id = ?")
     .run(message.at, message.role, message.kind, message.text ?? null, JSON.stringify(message), threadId, message.id);
+  if (messageWriteListener) notify(() => messageWriteListener!(threadId, message));
 }
 
 /** Goal cards are new SQLite-backed messages, so crash recovery can locate
@@ -825,10 +860,12 @@ export function indexMemoryFile(botId: string, path: string, text: string, stat:
         "ON CONFLICT(bot_id, path) DO UPDATE SET text = excluded.text, mtime_ms = excluded.mtime_ms, bytes = excluded.bytes",
     )
     .run(botId, path, text, Math.trunc(stat.mtimeMs), stat.bytes);
+  if (memoryWriteListener) notify(() => memoryWriteListener!(botId, path, false));
 }
 
 export function removeMemoryFile(botId: string, path: string): void {
   db().prepare("DELETE FROM memory_files WHERE bot_id = ? AND path = ?").run(botId, path);
+  if (memoryWriteListener) notify(() => memoryWriteListener!(botId, path, true));
 }
 
 /** What is indexed for a bot, so the caller can compare against the disk. */

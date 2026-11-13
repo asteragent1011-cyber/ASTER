@@ -176,7 +176,8 @@ test("native entry checks owned server readiness before creating, sending to, or
   const navigation = main.slice(main.indexOf("  openLocalSettings: async () => {"), main.indexOf("  relaunch: relaunchAfterDesktopRemoteChange"));
   assert.match(navigation, /if \(!serverReady\) throw new Error\(/);
   const guard = navigation.indexOf("if (!serverReady)");
-  for (const action of ["createWindow(", "win.webContents.send(", "win.loadURL("]) {
+  // openMainWindow( creates the window (behind the profile PIN gate when one applies).
+  for (const action of ["openMainWindow(", "win.webContents.send(", "win.loadURL("]) {
     assert.ok(navigation.indexOf(action) > guard, `${action} must follow the owned-server guard`);
   }
 });
@@ -184,8 +185,9 @@ test("native entry checks owned server readiness before creating, sending to, or
 test("startup delivers a pending organisation action before default navigation and falls back after cancellation", () => {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const startup = main.slice(main.indexOf("  let restoredOrganizationEntry = false;"), main.indexOf("  // Reconcile incomplete setup"));
-  assert.ok(startup.indexOf("await deliverOrganizationEntry()") < startup.indexOf("createWindow()"));
-  assert.match(startup, /if \(!restoredOrganizationEntry && !deliveredOrganizationEntry && !deliveredCloudEntry && \(!mainWindow \|\| mainWindow.isDestroyed\(\)\)\) createWindow\(\)/);
+  // The launch picker has already unlocked the profile, so the default window opens unlocked.
+  assert.ok(startup.indexOf("await deliverOrganizationEntry()") < startup.indexOf("createWindow({ unlocked: true })"));
+  assert.match(startup, /if \(!restoredOrganizationEntry && !deliveredOrganizationEntry && !deliveredCloudEntry && \(!mainWindow \|\| mainWindow.isDestroyed\(\)\)\) \{[^}]*createWindow\(\{ unlocked: true \}\);/);
 });
 
 test("concurrent links share one confirmation and stale confirmations cannot change a new selection", async () => {

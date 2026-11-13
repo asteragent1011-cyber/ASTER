@@ -111,9 +111,78 @@ const __APP_VERSION__: string;
     deviceId?: string;
   }
 
+  /** One local profile as the desktop shows it (electron/profiles.mjs
+   * publicProfiles): never a passcode or its hash. */
+  interface DesktopProfile {
+    id: string;
+    name: string;
+    avatar?: string;
+    /** the sign-in email bound to this profile, when there is one */
+    email?: string;
+    /** signed in to a Supabase account (multi-device sync) */
+    synced?: boolean;
+    /** has a passcode */
+    locked: boolean;
+    createdAt: string;
+    active: boolean;
+  }
+  interface DesktopProfilesState {
+    /** false while ASTER_DATA_DIR / OMB_DATA_DIR pins one data folder */
+    enabled: boolean;
+    activeProfileId: string | null;
+    profiles: DesktopProfile[];
+    /** only the installed app can swap its server */
+    switchable: boolean;
+    /** email sign-in is set up (Supabase, or an ASTER account service) */
+    emailSignIn?: boolean;
+    /** "supabase": password or emailed link; "code": 8-digit emailed code */
+    emailMode?: "supabase" | "code" | null;
+    createdProfileId?: string;
+  }
+  interface DesktopEmailProfileResult {
+    profileId: string;
+    name: string;
+    email: string;
+    /** a new, empty profile was made for this email */
+    created: boolean;
+    locked: boolean;
+    state: DesktopProfilesState;
+  }
+  interface DesktopProfilesBridge {
+    list(): Promise<DesktopProfilesState>;
+    create(input: { name: string; avatar?: string; passcode?: string }): Promise<DesktopProfilesState>;
+    /** Resolves after the next profile's server is up; the window is replaced. */
+    switch(id: string, passcode?: string): Promise<DesktopProfilesState>;
+    unlock(id: string, passcode: string): Promise<boolean>;
+    update(id: string, changes: { name?: string; passcode?: string; currentPasscode?: string }): Promise<DesktopProfilesState>;
+    delete(id: string, passcode?: string): Promise<DesktopProfilesState>;
+    setSharedClaudeToken(token: string): Promise<{ configured: boolean }>;
+    /** Email the 8-digit code (only when state.emailSignIn). */
+    emailStart(email: string): Promise<{ email: string }>;
+    /** Check the code, then open or create that email's profile. */
+    findOrCreateByEmail(email: string, code: string): Promise<DesktopEmailProfileResult>;
+    /** Bind a proven email to the open profile. */
+    linkEmail(email: string, code: string): Promise<DesktopProfilesState>;
+    /** Set a PIN on a profile whose email was just proven. */
+    setPinAfterEmail(id: string, pin: string): Promise<DesktopProfilesState>;
+    /** Supabase: password sign-in, sign-up, or an emailed link. `link` binds
+     * the account to the open profile. */
+    accountStart(input: { method: "password" | "signup" | "link"; email: string; password?: string; link?: boolean }): Promise<
+      | { status: "signed-in"; result: DesktopEmailProfileResult }
+      | { status: "check-email"; ticket: string; email: string }
+    >;
+    /** Resolves once the emailed link is opened on this Mac. */
+    accountWait(ticket: string): Promise<DesktopEmailProfileResult>;
+    accountCancel(ticket: string): Promise<boolean>;
+    /** Stop syncing the open profile; its local data stays. */
+    accountSignOut(): Promise<DesktopProfilesState>;
+  }
+
   interface Window {
     ogb?: {
       platform: NodeJS.Platform;
+      /** Local profiles; local page only (never on a remote server's page). */
+      profiles?: DesktopProfilesBridge;
       organization?: import("../../electron/managed-desktop.mjs").ManagedDesktopBridge;
       cloudAccount?: import("../../electron/cloud-account.mjs").CloudAccountBridge;
       /** Move to Cloud; on a remote page, only the person's own Cloud is answered. */

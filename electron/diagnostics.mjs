@@ -12,6 +12,14 @@ import fs from "node:fs";
 // Duplicated because the desktop shell cannot import TypeScript; a test
 // asserts the two lists never drift apart.
 export const CREDENTIAL_ENV_NAMES = [
+  "ASTER_SHARED_CLAUDE_OAUTH_TOKEN",
+  "ASTER_SUPABASE_URL",
+  "ASTER_SUPABASE_ANON_KEY",
+  "SUPABASE_URL",
+  "SUPABASE_ANON_KEY",
+  "SUPABASE_ACCESS_TOKEN",
+  "SUPABASE_SERVICE_ROLE_KEY",
+  "ASTER_ACCOUNTS_URL",
   "XAI_API_KEY",
   "MISTRAL_API_KEY",
   "OMB_ANTHROPIC_API_KEY",
@@ -24,6 +32,7 @@ export const CREDENTIAL_ENV_NAMES = [
   "OPENCODE_API_KEY",
   "OMB_TTS_KEY",
   "OMB_FISH_AUDIO_API_KEY",
+  "RETELL_API_KEY",
   "OMB_JEV_API_KEY",
   "CLOUDFLARE_API_TOKEN",
   "CLOUDFLARE_ACCOUNT_ID",

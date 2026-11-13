@@ -325,6 +325,8 @@ import {
   toWireTask,
 } from "./store.ts";
 import * as tts from "./tts/index.ts";
+import { mergeStagedBotsAtBoot, receiveSyncMessage, startProfileSync } from "./sync/profile-sync.ts";
+import { decodeOllamaConfig, DEFAULT_OLLAMA_URL, normalizeOllamaUrl } from "./drivers/ollama.ts";
 import { clefEngine, clefReady, createDecider, deciderIncludedHere, deciderReady, deciderSavePatch, describeDecider } from "./decider/index.ts";
 import { decideRoomResponder, type RoomRoutingInput } from "./decider/room-routing.ts";
 import { warmOllamaModel } from "./decider/ollama.ts";
@@ -578,6 +580,7 @@ import { createHostedSlackRoutes } from "./routes/hosted-slack.ts";
 import { createBotPresetRoutes } from "./routes/bot-presets.ts";
 import { createBotMemoryRoutes } from "./routes/bot-memory.ts";
 import { createDeciderRoutes } from "./routes/decider.ts";
+import { createRetellRoutes, describeRetell } from "./routes/retell.ts";
 import { createAntigravityLeftoverRoutes } from "./routes/antigravity-leftovers.ts";
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
 
@@ -1826,6 +1829,9 @@ type UtilityParentPort = {
 // supplies parentPort; plain Node intentionally leaves it absent.
 const utilityParentPort = (process as NodeJS.Process & { parentPort?: UtilityParentPort }).parentPort;
 type DesktopPrivateMessage = BrowserCleanupWireRequest | {
+  // the sync engine's token was refused: the desktop refreshes and resends
+  type: "aster:supabase-session-refresh";
+} | {
   type: "openmausbot:browser-control";
   botId: string;
   held: true;
@@ -1919,6 +1925,9 @@ utilityParentPort?.on("message", (event) => {
   const message = event?.data;
   try {
     if (applyDesktopMutationTokenMessage(message)) return;
+    // The Supabase session for multi-device sync: only ever over this
+    // private port, never argv or env, so no spawned engine can read it.
+    if (receiveSyncMessage(message)) return;
     if (handleDesktopTrustedApprovalMessage(message)) return;
     if (browserCleanup.receive(message)) return;
     if (phoneSecrets.receive(message)) return;
@@ -3499,6 +3508,8 @@ function checkedMemberIds(value: unknown): { ok: true; memberIds: string[] } | {
 let bootSelection = { instanceId: "", model: "" };
 /** Preset bots for New bot, from shared files and the organization (presets.ts). */
 const presetStore = createPresetStore();
+// Bots and conversations other devices created arrive before bots.json loads.
+mergeStagedBotsAtBoot();
 const store = new Store(
   () => bootSelection,
   (selection) => withNewBotEffort(selection, cfg.newBots?.effort, registry.get(selection.instanceId)?.adapter.capabilities.effortLevels),
@@ -3508,6 +3519,11 @@ let followupsReady = false;
 const sendSequencer = new SendSequencer();
 bootSelection = await defaultSelection();
 store.seedIfEmpty();
+// Multi-device sync (server/sync): idle until the desktop sends a session.
+startProfileSync({
+  bots: () => store.bots,
+  requestSession: () => void postDesktopPrivateMessage({ type: "aster:supabase-session-refresh" }),
+});
 hostedModels?.reconcile(store);
 // A committed profile cleanup means both its config deletion and bot-reference
 // cleanup were intended to be durable. Reconcile stale secondary references
@@ -14096,6 +14112,8 @@ function configStatus() {
     // the chosen voice is a setting, not a secret; the key is reported the
     // same configured-or-not way as every other credential
     tts: tts.describeVoice(cfg),
+    // Retell calls: configured-or-not and the agent id, never the key
+    retell: describeRetell(cfg),
     // the decision model: switches and configured-or-not, never the key
     decider: describeDecider(cfg),
     imageGen: avatarImageStatus(cfg),
@@ -14234,6 +14252,12 @@ async function describeInstances() {
     // Windows keeps what Antigravity's runtime unpacked whenever it is
     // stopped by force; its Settings card offers to clear that.
     if (instance.driverKind === "antigravityAgent" && process.platform === "win32") return { ...described, ...policy, freeUpSpace: true };
+    // Ollama's address is a setting (not a credential): its card edits it.
+    if (instance.driverKind === "ollama") {
+      let endpoint = DEFAULT_OLLAMA_URL;
+      try { endpoint = decodeOllamaConfig(entry?.config).url; } catch { /* a malformed address shows the default */ }
+      return { ...described, ...policy, endpoint };
+    }
     if (entry?.driver !== "claudeAgent") return { ...described, ...policy };
     try {
       const claudeAccount = claudeAccountInfo(instance.instanceId, entry, instance.cli ?? instance.cliDefault ?? "claude");
@@ -14541,6 +14565,7 @@ ROUTES.push(createBotMemoryRoutes({
   },
 }));
 ROUTES.push(createDeciderRoutes({ decider, config: () => cfg }));
+ROUTES.push(createRetellRoutes({ config: () => cfg }));
 ROUTES.push(createAntigravityLeftoverRoutes({
   hosted: Boolean(hostedModels),
   isAntigravity: (instanceId) => registry.get(instanceId)?.driverKind === "antigravityAgent",
@@ -22123,10 +22148,20 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 400, { error: "Account settings are currently available for Claude only." });
         }
         if (body.tools !== undefined) {
-          if (!["openai-compat", "grok", "minimax", "mistral"].includes(entry.driver)) {
-            return json(res, 400, { error: "The tools setting is available for OpenAI-compatible, Grok API, MiniMax API and Mistral API instances only." });
+          if (!["openai-compat", "grok", "minimax", "mistral", "ollama"].includes(entry.driver)) {
+            return json(res, 400, { error: "The tools setting is available for OpenAI-compatible, Grok API, MiniMax API, Mistral API and Ollama instances only." });
           }
           entry.config = { ...entry.config as Record<string, unknown>, tools: body.tools };
+        }
+        if (body.url !== undefined) {
+          if (entry.driver !== "ollama") return json(res, 400, { error: "An address can be set for Ollama only." });
+          let url: string;
+          try {
+            url = normalizeOllamaUrl(body.url);
+          } catch (error) {
+            return json(res, 400, { error: (error as Error).message });
+          }
+          entry.config = { ...entry.config as Record<string, unknown>, url };
         }
         if (body.displayName !== undefined) entry.displayName = body.displayName;
         if (body.configDir !== undefined) {

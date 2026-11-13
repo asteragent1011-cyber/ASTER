@@ -33,6 +33,11 @@ type VoiceStartOptions = {
 };
 
 const IDLE: VoiceModeSnapshot = { status: "idle" };
+/** Silence that ends a spoken turn on the native Mac recognizer, the same
+ * gap as call mode (CallView). Without it the helper keeps listening until it
+ * is stopped (composer dictation's behavior), so a hands-free turn would
+ * never end, never be sent, and the bot would never answer. */
+export const VOICE_ENDPOINT_MS = 850;
 
 function browserRecognitionConstructor(): BrowserRecognitionConstructor | undefined {
   if (typeof window === "undefined") return undefined;
@@ -94,7 +99,7 @@ class VoiceModeController {
         this.submitFinal();
       });
       this.nativeCleanup = () => { offTranscript(); offEnd(); void bridge.speechStop?.(); };
-      void bridge.speechStart().catch(() => this.fail("The microphone could not start."));
+      void bridge.speechStart({ endpointMs: VOICE_ENDPOINT_MS }).catch(() => this.fail("The microphone could not start."));
       return;
     }
 
@@ -162,7 +167,7 @@ class VoiceModeController {
       recognition.onend = () => { if (!this.stoppedByUser && this.snapshot.status === "listening") this.submitFinal(); };
       try { recognition.start(); } catch { this.fail("The microphone could not start."); }
     } else if (window.ogb?.speechStart) {
-      void window.ogb.speechStart().catch(() => this.fail("The microphone could not start."));
+      void window.ogb.speechStart({ endpointMs: VOICE_ENDPOINT_MS }).catch(() => this.fail("The microphone could not start."));
     }
   }
 
@@ -176,8 +181,16 @@ class VoiceModeController {
   }
 
   private async finishSpeech(text: string, botId: string, messageId: string, voiceId?: string) {
-    await speaker.speak(text, { botId, messageId, voiceId });
+    await speaker.speak(text, { botId, messageId, voiceId, systemVoiceFallback: true });
     if (this.stoppedByUser || this.snapshot.status !== "speaking") return;
+    // speak() never rejects; a failed voice is only on the speaker's state.
+    // Reopening the microphone here would hide it: the reply was never heard.
+    const spokenError = speaker.state.error;
+    if (spokenError) {
+      console.warn("[Voice] reply was not spoken:", spokenError);
+      this.fail(`ASTER couldn't speak the reply. ${spokenError}`);
+      return;
+    }
     this.startListening();
   }
 

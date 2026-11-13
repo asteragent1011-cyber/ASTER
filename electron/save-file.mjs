@@ -3,6 +3,8 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
+import { defaultDataDir } from "./data-dir-migrate.mjs";
+
 function normalizeSourcePath(rawPath) {
   if (typeof rawPath !== "string" || !rawPath.trim()) {
     throw new Error("A file path is required");
@@ -48,7 +50,7 @@ function isSameFile(left, right) {
 async function resolveSource(rawPath, { home, fsp, platform }) {
   const target = normalizeSourcePath(rawPath);
   const root = await canonicalPath(
-    path.join(home, ".openmausbot"),
+    defaultDataDir(home),
     fsp,
     "Only files created by your bots can be saved",
   );

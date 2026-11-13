@@ -114,6 +114,9 @@ export class CodexDeviceAuthController {
         } else if (code === 0 && /^logged in\b/im.test(output)) {
           this.finish(flow, "failed", "Codex already has a different sign-in method on this server. Ask the server administrator to review it before changing accounts.");
         } else if (code !== 0 && /^not logged in\b/im.test(output)) {
+          // A sign-in here becomes this Mac's one Codex login: it writes
+          // through the profile's link (or is adopted at the next start;
+          // engine-homes.ts), so every profile signs in once.
           this.run(flow, ["login", "--device-auth"], env, home, (loginCode, loginOutput) => {
             if (loginCode !== 0 || !flow.ready) {
               this.finish(flow, "failed", loginFailure(loginOutput));

@@ -271,10 +271,6 @@ describe("resolveRequestAuth", () => {
     );
     expect(desktop.auth?.kind).toBe("loopback");
 
-    expect(resolveRequestAuth(
-      request({ host: "127.0.0.1:8799" }, "GET"),
-      options("/api/bots"),
-    ).auth?.kind).toBe("loopback");
     const connectorRefresh = resolveRequestAuth(
       request({ host: "127.0.0.1:8799" }, "GET"),
       options("/api/bots/bot-1/connector-cards/card-1/status?threadId=thread-1"),
@@ -285,6 +281,54 @@ describe("resolveRequestAuth", () => {
       request({ host: "127.0.0.1:8799" }, "POST"),
       options("/api/internal/ask-bot"),
     ).auth?.kind).toBe("loopback");
+  });
+
+  it("requires the packaged desktop capability for loopback reads and the event stream too", () => {
+    const options = (path: string) => ({
+      sessions,
+      cookieName,
+      streamPath: "/api/events",
+      url: new URL(path, "http://x"),
+      loopbackMutationToken: "owner-token-123",
+    });
+    for (const [method, path] of [
+      ["GET", "/api/bots"],
+      ["GET", "/api/threads/thread-1/messages?limit=200"],
+      ["GET", "/api/events"],
+      ["GET", "/api/events?since=42"],
+      ["HEAD", "/api/bots"],
+      ["GET", "/api/config"],
+      ["GET", "/api/attachments/0b3c9f2e-1a2b-4c5d-8e9f-0a1b2c3d4e5f.png"],
+      ["GET", "/"],
+    ] as const) {
+      const denied = resolveRequestAuth(request({ host: "127.0.0.1:8799" }, method), options(path));
+      expect(denied.auth, `${method} ${path}`).toBeNull();
+      expect(denied.status).toBe(403);
+      expect(denied.error).toMatch(/must come from the desktop app or a paired device/);
+      // a wrong token is no better than none
+      expect(resolveRequestAuth(
+        request({ host: "127.0.0.1:8799", "x-openmausbot-desktop-owner": "owner-token-124" }, method),
+        options(path),
+      ).auth, `${method} ${path} wrong token`).toBeNull();
+      expect(resolveRequestAuth(
+        request({ host: "127.0.0.1:8799", "x-openmausbot-desktop-owner": "owner-token-123" }, method),
+        options(path),
+      ).auth?.kind, `${method} ${path} with token`).toBe("loopback");
+    }
+    // A paired session still reads the stream with its own credential.
+    const paired = sessions.issue({ label: "Phone", scopes: ["client"] });
+    expect(resolveRequestAuth(
+      request({ host: "127.0.0.1:8799", authorization: `Bearer ${paired.token}` }, "GET"),
+      options("/api/events"),
+    ).auth?.kind).toBe("session");
+    // Agent integrations and the pairing exchange keep their own authorization.
+    for (const [method, path] of [["GET", "/api/internal/agents"], ["POST", "/api/auth/pair"], ["OPTIONS", "/api/bots"]] as const) {
+      expect(resolveRequestAuth(request({ host: "127.0.0.1:8799" }, method), options(path)).auth?.kind, `${method} ${path}`).toBe("loopback");
+    }
+    // Without the desktop capability (CLI / self-hosted) reads stay as before.
+    expect(resolveRequestAuth(request({ host: "127.0.0.1:8799" }, "GET"), {
+      sessions, cookieName, streamPath: "/api/events", url: new URL("/api/events", "http://x"),
+    }).auth?.kind).toBe("loopback");
   });
 
   it("never grants loopback trust to a request that came through a proxy, whatever Host it carries", () => {

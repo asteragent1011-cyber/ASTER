@@ -122,6 +122,40 @@ describe("Claude account configuration", () => {
     }));
   });
 
+  it("runs each local profile's Claude from its own home with only the shared sign-in token", async () => {
+    // Two profiles' engine homes (server/engine-homes.ts): CLAUDE_CONFIG_DIR
+    // is the profile's, and the shared login arrives as a workspace credential.
+    const homes = [account("profile-a"), account("profile-b")];
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "");
+    vi.stubEnv("ASTER_SHARED_CLAUDE_OAUTH_TOKEN", "fixture-shared-setup-token");
+    for (const [index, home] of homes.entries()) {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", home);
+      const provider = await create();
+      const recorder = recordEvents(provider.adapter);
+      await provider.adapter.sendTurn({ threadId: `profile-${index}`, text: "hello" });
+      await recorder.until(event => event.type === "turn.completed");
+      recorder.stop();
+      const recorded = calls(home);
+      expect(recorded.length).toBeGreaterThan(0);
+      for (const call of recorded) {
+        expect(call.configDir).toBe(home);
+        expect(call.env.CLAUDE_CODE_OAUTH_TOKEN).toBe("fixture-shared-setup-token");
+      }
+    }
+    // each profile's CLI wrote only into its own home
+    expect(calls(homes[0]!).every(call => call.configDir === homes[0])).toBe(true);
+    expect(calls(homes[1]!).every(call => call.configDir === homes[1])).toBe(true);
+  });
+
+  it("never gives a named account the profiles' shared sign-in token", async () => {
+    const dir = account("named");
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "");
+    vi.stubEnv("ASTER_SHARED_CLAUDE_OAUTH_TOKEN", "fixture-shared-setup-token");
+    const provider = await create(dir);
+    await provider.reviewPermission?.("fixture review");
+    expect(calls(dir)[0]?.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+  });
+
   it("honors the existing environment account when configDir is absent", async () => {
     const dir = account("existing");
     vi.stubEnv("CLAUDE_CONFIG_DIR", dir);

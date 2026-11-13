@@ -133,7 +133,9 @@ if (process.versions.electron && process.argv.includes(flag)) {
         if (supervisor.isCurrent(proc)) approval.receive(proc, message);
       });
       for (const stream of [proc.stdout, proc.stderr]) stream?.on("data", (data) => process.stdout.write(data));
-      const identity = await pollServerIdentity({ port, pid: () => proc.pid, bootTimeoutMs: 20_000, isExited: () => exited || quitting });
+      // Like main.mjs: a desktop-managed server tells its pid only to a caller
+      // holding the desktop capability (server/request-auth.ts gates reads too).
+      const identity = await pollServerIdentity({ port, pid: () => proc.pid, bootTimeoutMs: 20_000, isExited: () => exited || quitting, headers: { [DESKTOP_MUTATION_HEADER]: token } });
       if (identity.outcome === "ready" && supervisor.isCurrent(proc)) return { proc };
       return { proc: null, abort: !(await stop(proc)) };
     };

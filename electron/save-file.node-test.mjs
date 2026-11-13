@@ -26,7 +26,7 @@ let botHome;
 
 before(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "omb-save-file-"));
-  botHome = path.join(home, ".openmausbot");
+  botHome = path.join(home, ".aster");
   fs.mkdirSync(path.join(botHome, "workspaces", "bot"), { recursive: true });
   fs.writeFileSync(path.join(botHome, "workspaces", "bot", "report.docx"), "docx");
   fs.writeFileSync(path.join(home, "secret.txt"), "private");
@@ -53,10 +53,14 @@ describe("save-file path validation", () => {
     const realBotHome = path.join(realHome, "bot-data");
     fs.mkdirSync(realBotHome, { recursive: true });
     fs.writeFileSync(path.join(realBotHome, "report.docx"), "docx");
-    fs.symlinkSync(realBotHome, path.join(linkedHome, ".openmausbot"));
+    fs.symlinkSync(realBotHome, path.join(linkedHome, ".aster"));
 
-    const viaLink = path.join(linkedHome, ".openmausbot", "report.docx");
+    const viaLink = path.join(linkedHome, ".aster", "report.docx");
     assert.equal(await resolveSavablePath(viaLink, { home: linkedHome }), await fs.promises.realpath(viaLink));
+    // a path a bot wrote before the move, under the old name that now links here
+    fs.symlinkSync(path.join(linkedHome, ".aster"), path.join(linkedHome, ".openmausbot"));
+    const legacy = path.join(linkedHome, ".openmausbot", "report.docx");
+    assert.equal(await resolveSavablePath(legacy, { home: linkedHome }), await fs.promises.realpath(viaLink));
 
     fs.rmSync(realHome, { recursive: true, force: true });
     fs.rmSync(linkedHome, { recursive: true, force: true });
@@ -145,12 +149,21 @@ describe("attachment download destination", () => {
     }
   });
 
-  it("is installed on the default session before the primary window is created", () => {
+  it("is installed on the open profile's session before the primary window is created", () => {
     const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-    const handler = main.indexOf('session.defaultSession.on("will-download"');
+    // configureAppSession installs it once per app session (the default one
+    // and each profile's partition); boot configures the open profile's
+    // session before the first window, and a switch before its new window.
+    const configure = main.indexOf("function configureAppSession(ses) {");
+    const handler = main.indexOf('ses.on("will-download"', configure);
+    assert.notEqual(configure, -1);
     assert.notEqual(handler, -1);
+    assert.ok(handler < main.indexOf("\n}\n", configure), "inside configureAppSession");
     assert.match(main.slice(handler), /item\.setSavePath\(collisionFreeDownloadPath\(/);
-    assert.ok(handler < main.indexOf("createWindow();"));
+    const boot = main.indexOf("  configureAppSession(appSession());\n");
+    assert.notEqual(boot, -1);
+    assert.ok(boot < main.lastIndexOf("createWindow();"));
+    assert.match(main, /async prepareProfile\(\) \{[^}]*configureAppSession\(appSession\(\)\);/);
   });
 });
 

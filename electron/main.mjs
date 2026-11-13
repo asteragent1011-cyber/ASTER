@@ -79,6 +79,25 @@ import localOriginModule from "./local-origin.cjs";
 import { APP_DISPLAY_NAME, buildApplicationMenu } from "./menu.mjs";
 import { createComputerSharing, validateSharedFolders } from "./computer-sharing.mjs";
 import { acquireDataDirLease } from "./data-dir-lease.mjs";
+import { defaultDataDir, legacyDataDirs } from "./data-dir-migrate.mjs";
+import { createProfileSwitcher } from "./profile-switch.mjs";
+import { withHostBinDirs } from "./host-path.mjs";
+import { createProfileEmailSignIn, profileSignInURL, supabaseConfig } from "./profile-email-signin.mjs";
+import {
+  createProfile,
+  createUnlockLimiter,
+  DEFAULT_PROFILE_ID,
+  ensureProfiles,
+  findProfile,
+  needsLaunchPicker,
+  profileDir,
+  publicProfiles,
+  readRegistry,
+  removeProfile,
+  setActiveProfile,
+  updateProfile,
+  verifyPasscode,
+} from "./profiles.mjs";
 import { createManagedDesktopClient, createManagedDesktopRelay, createManagedDesktopStore } from "./managed-desktop.mjs";
 import { createCloudAccountClient, createCloudAccountStore } from "./cloud-account.mjs";
 import { cloudHomeConnectUrl, withCloudHome } from "./cloud-home.mjs";
@@ -102,6 +121,9 @@ const { DESKTOP_MUTATION_HEADER, desktopServerHeaders } = require("./desktop-ser
 const { MIN_BOUNDS, normalizeUnreadCount, parseWindowState, resolveWindowState } = require("./window-state.cjs");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Finder launches get launchd's bare PATH: add ~/.local/bin (claude, kiro-cli)
+// and Homebrew before anything spawns, so the forked server inherits them too.
+process.env.PATH = withHostBinDirs(process.env.PATH, app.getPath("home"), process.platform);
 // 127.0.0.1 explicitly — vite binds IPv4; a bare "localhost" here can
 // resolve to ::1 and paint a black window
 const DEV_URL = process.env.ELECTRON_START_URL ?? "http://127.0.0.1:5199";
@@ -313,7 +335,18 @@ const managedDesktopRelay = createManagedDesktopRelay();
 const utilityServerExits = new WeakMap();
 const UTILITY_SERVER_STOP_TIMEOUT_MS = 6_500;
 const trustedApprovalMode = createTrustedApprovalModeCoordinator({ randomId: randomUUID });
-const desktopMutationToken = randomBytes(32).toString("base64url");
+// Rotated on every profile switch: the next profile's server never accepts
+// a capability the previous profile's renderer (or anything it leaked to)
+// held. Read at request time by every header writer below.
+let desktopMutationToken = randomBytes(32).toString("base64url");
+// The local profile this desktop serves (electron/profiles.mjs). Null when a
+// data folder is chosen explicitly (ASTER_DATA_DIR / OMB_DATA_DIR) or before
+// the registry is read; the flat folder then behaves exactly as before.
+let activeProfileId = null;
+// The packaged desktop holds the profiles root's lease for its whole life,
+// so an older ASTER (which only knows the flat ~/.aster) cannot start on it.
+let rootDataDirLease = null;
+const profileUnlockLimiter = createUnlockLimiter();
 const companionMutationToken = randomBytes(32).toString("base64url");
 const serverSupervisor = createServerSupervisor({
   restart: () => startServerOn(SERVER_PORT),
@@ -364,7 +397,30 @@ function desktopDataDir() {
   // then pass this exact resolved path to the utility child. server/config.ts
   // intentionally treats an empty OMB_DATA_DIR differently, so inheriting it
   // without normalization would lease one directory and write another.
-  return process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".openmausbot");
+  return explicitDesktopDataDir() || (activeProfileId ? profileDir(profilesRoot(), activeProfileId) : profilesRoot());
+}
+
+/** ASTER_DATA_DIR (or the older OMB_DATA_DIR) pins one folder: a test rig or
+ * a deliberate choice. Profiles stay off then. */
+function explicitDesktopDataDir() {
+  return process.env.ASTER_DATA_DIR || process.env.OMB_DATA_DIR || "";
+}
+
+function profilesRoot() {
+  return defaultDataDir(app.getPath("home"));
+}
+
+/** The default profile keeps Electron's default session, so the drafts,
+ * skin and sign-ins of the single-user app carry over on upgrade; every other
+ * profile's pages live in their own persistent partition, so localStorage,
+ * IndexedDB, cookies and caches never cross between profiles. */
+function profilePartition(id) {
+  return id && id !== DEFAULT_PROFILE_ID ? `persist:aster-profile-${id}` : null;
+}
+
+function appSession() {
+  const partition = profilePartition(activeProfileId);
+  return partition ? session.fromPartition(partition) : session.defaultSession;
 }
 
 async function stopUtilityServer(proc, timeoutMs = UTILITY_SERVER_STOP_TIMEOUT_MS) {
@@ -557,7 +613,7 @@ function syncCompanionKeepAwake(companionEnabled, keepAwake) {
 // while a run is in flight, plugged in only; the server says when.
 const routineWake = createRoutineWakeHold({
   fetchStatus: () => (serverReady
-    ? fetch(`http://127.0.0.1:${SERVER_PORT}/api/routines/wake`, { signal: AbortSignal.timeout(5_000), redirect: "error", credentials: "omit" })
+    ? fetch(`http://127.0.0.1:${SERVER_PORT}/api/routines/wake`, { signal: AbortSignal.timeout(5_000), redirect: "error", credentials: "omit", headers: desktopReadHeaders() })
       .then((response) => (response.ok ? response.json() : null))
     : Promise.resolve(null)),
   isOnBattery: () => {
@@ -950,6 +1006,7 @@ function ensureCompanionAccountService() {
 async function gatherDiagnostics() {
   const serverStatus = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/config`, {
     signal: AbortSignal.timeout(3_000),
+    headers: desktopReadHeaders(),
   })
     .then((res) => (res.ok ? res.json() : null))
     .catch(() => null);
@@ -1232,6 +1289,12 @@ async function runCompanyBackup(kind, input, scheduled = null) {
   }
 }
 
+/** Headers for main-process requests to the packaged harness: it now
+ * requires the desktop capability on reads too (server/request-auth.ts). */
+function desktopReadHeaders(headers = {}) {
+  return desktopServerHeaders(headers, { packaged: app.isPackaged, token: desktopMutationToken });
+}
+
 function syncDesktopMutationToken(proc) {
   try {
     proc.postMessage({
@@ -1244,8 +1307,8 @@ function syncDesktopMutationToken(proc) {
   }
 }
 
-function installDesktopMutationHeader() {
-  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+function installDesktopMutationHeader(ses = session.defaultSession) {
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
     let ownsTarget = false;
     try {
       const target = new URL(details.url);
@@ -1283,6 +1346,83 @@ function receivePhoneSecretSave(proc, rawMessage) {
   return true;
 }
 
+function installDisplayMediaHandler(ses) {
+  if (process.platform === "darwin" || process.platform === "linux") {
+    ses.setDisplayMediaRequestHandler(
+      (request, callback) => {
+        displayMediaRequestCount += 1;
+        if (!displayMediaGuard.consume(request, rendererOrigin())) {
+          respondToDisplayMediaRequest(callback, {});
+          return;
+        }
+
+        const capabilities = desktopCapabilities({
+          platform: process.platform,
+          env: process.env,
+          packaged: app.isPackaged,
+        });
+        const captureHost =
+          process.platform === "darwin" ? "darwin" : capabilities.host.session;
+        if (!capabilities.screenPreview.available) {
+          respondToDisplayMediaRequest(callback, {});
+          return;
+        }
+
+        desktopCapturer
+          .getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } })
+          .then((sources) => {
+            const source = selectCaptureSource({
+              sources,
+              host: captureHost,
+              primaryDisplayId:
+                process.platform === "linux" && captureHost === "x11"
+                  ? screen.getPrimaryDisplay().id
+                  : null,
+            });
+            if (!source) {
+              console.warn(
+                `[screen-preview] rejected ${captureHost} source set (${sources.length} candidates)`,
+              );
+            }
+            respondToDisplayMediaRequest(callback, source ? { video: source } : {});
+          })
+          .catch((error) => {
+            console.warn("[screen-preview] source discovery failed:", error);
+            respondToDisplayMediaRequest(callback, {});
+          });
+      },
+      { useSystemPicker: false },
+    );
+  }
+}
+
+/** Everything the app's own pages need from their session, installed once
+ * per session: the default one and each profile's partition. */
+const configuredAppSessions = new WeakSet();
+function configureAppSession(ses) {
+  if (configuredAppSessions.has(ses)) return ses;
+  configuredAppSessions.add(ses);
+  ses.on("will-download", (_event, item) => {
+    item.setSavePath(collisionFreeDownloadPath(app.getPath("downloads"), item.getFilename()));
+  });
+  // Chromium adds the desktop capability below JavaScript, to reads and the
+  // event stream as well as changes (server/request-auth.ts).
+  if (app.isPackaged) installDesktopMutationHeader(ses);
+  installDisplayMediaHandler(ses);
+  // Device permissions (microphone, notifications, clipboard) are for the
+  // local UI only; privileged capabilities (camera, geolocation, USB, MIDI,
+  // serial) stay off. Client mode's loopback relay is the local UI.
+  ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const requesting = details?.requestingUrl ?? contents?.getURL?.() ?? "";
+    callback(appPermissionAllowed(permission, requesting, rendererOrigin(), details));
+  });
+  ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    const requesting = requestingOrigin || contents?.getURL?.() || "";
+    return appPermissionAllowed(permission, requesting, rendererOrigin(), details);
+  });
+  return ses;
+}
+
 async function startServerOn(port) {
   if (desktopShutdownStarted) return { proc: null, abort: true };
   const entry = path.join(process.resourcesPath, "server", "index.js");
@@ -1292,6 +1432,9 @@ async function startServerOn(port) {
     // server gets only a private capability that validates that same live
     // owner; fallback-port children must not race to replace the parent lease.
     ...desktopDataDirLease.utilityServerLeaseEnvironment(),
+    // Both names: the server prefers ASTER_DATA_DIR, so an inherited one
+    // must never point the child at a different folder than its lease.
+    ASTER_DATA_DIR: desktopDataDir(),
     OMB_DATA_DIR: desktopDataDir(),
     // A packaged utility child must never fall back to a descriptor inherited
     // from the launching shell. It starts fail-closed until this exact main
@@ -1315,7 +1458,10 @@ async function startServerOn(port) {
     ...workspaceCredentialEnv(secureCredentials),
   });
   delete childEnv.OMB_BROWSER_CONNECTION;
-  slog(`fork ${entry} port=${port}`);
+  // The profile id turns on per-profile engine homes (server/engine-homes.ts).
+  if (activeProfileId) childEnv.ASTER_PROFILE_ID = activeProfileId;
+  else delete childEnv.ASTER_PROFILE_ID;
+  slog(`fork ${entry} port=${port}${activeProfileId ? ` profile=${activeProfileId}` : ""}`);
   const proc = utilityProcess.fork(entry, [], {
     env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
@@ -1333,6 +1479,10 @@ async function startServerOn(port) {
       if (managedDesktopRelay.receive(proc, message)) return;
       if (orgLibrary?.receive(message)) return;
       if (receivePhoneSecretSave(proc, message)) return;
+      if (message?.type === "aster:supabase-session-refresh") {
+        void sendSupabaseSessionToServer({ forceRefresh: true });
+        return;
+      }
     } catch (error) {
       slog(`desktop private sync rejected: ${error?.message ?? error}`);
     }
@@ -1342,6 +1492,8 @@ async function startServerOn(port) {
     if (!serverSupervisor.isCurrent(proc)) return;
     syncDesktopMutationToken(proc);
     syncPhoneSecretKey(proc);
+    // This profile's sync session, if it has one (or "none": stop syncing).
+    queueMicrotask(() => void sendSupabaseSessionToServer());
   });
   let exited = false;
   proc.once("exit", (code) => {
@@ -1371,6 +1523,7 @@ async function startServerOn(port) {
     pid: () => proc.pid,
     bootTimeoutMs: SERVER_BOOT_TIMEOUT_MS,
     isExited: () => exited || desktopShutdownStarted,
+    headers: desktopReadHeaders(),
   });
   if (identity.outcome === "ready" && serverSupervisor.isCurrent(proc)) return { proc };
   if (identity.outcome === "exited") {
@@ -1698,7 +1851,7 @@ const sharingPrompts = new Set();
 let sharedComputersAllowed = false;
 
 async function refreshSharedComputersAllowed() {
-  sharedComputersAllowed = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/config`, { signal: AbortSignal.timeout(3_000) })
+  sharedComputersAllowed = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/config`, { signal: AbortSignal.timeout(3_000), headers: desktopReadHeaders() })
     .then((res) => (res.ok ? res.json() : null))
     .then((status) => status?.features?.sharedComputers === true)
     .catch(() => false);
@@ -1717,7 +1870,7 @@ function sharingController() {
     // The harness server's data directory holds provider API keys and
     // sessions.json, so a broad share must never reach it either.
     protectedPaths: [desktopDataDir()],
-    fetch: (...args) => session.defaultSession.fetch(...args),
+    fetch: (...args) => appSession().fetch(...args),
     environments: () => environmentsState.environments,
     enabled: refreshSharedComputersAllowed,
     cloud: cloudLendingSnapshot,
@@ -1773,7 +1926,8 @@ function stopLending() {
 async function openLendingSettings() {
   if (!app.isPackaged || desktopRemoteAccess || !serverReady) return;
   if (activeEnvironment(environmentsState)) persistEnvironments(withActive(environmentsState, LOCAL_ID));
-  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow({ deferNavigation: true });
+  const win = await openMainWindow({ deferNavigation: true });
+  if (!win) return;
   if (!desktopTray?.show()) activateExistingWindow(BrowserWindow.getAllWindows());
   if (!win.webContents.isLoadingMainFrame() && senderIsLocal({ sender: win.webContents })) win.webContents.send("app:open-settings", "cloud-settings");
   else await win.loadURL(`${rendererOrigin()}/?desktop-settings=cloud-settings`);
@@ -1918,7 +2072,8 @@ const organizationEntry = createOrganizationEntry({
     if (!app.isPackaged) throw new Error("Organization sign-in requires the installed desktop app.");
     if (!serverReady) throw new Error("This installation is unavailable. Restart the app and try organization sign-in again.");
     if (desktopRemoteAccess || activeEnvironment(environmentsState)) throw new Error("Choose this computer before signing in with your organization.");
-    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow({ deferNavigation: true });
+    const win = await openMainWindow({ deferNavigation: true });
+    if (!win) throw new Error("Unlock a profile in ASTER first.");
     if (!win.webContents.isLoadingMainFrame() && senderIsLocal({ sender: win.webContents })) {
       win.webContents.send("app:open-settings", "organization");
     } else {
@@ -1958,7 +2113,8 @@ async function openCloudEntry() {
   const active = activeEnvironment(environmentsState);
   const showingCloud = Boolean(active) && active.origin === cloudAccount?.homeTarget()?.origin;
   if (active && !showingCloud) persistEnvironments(withActive(environmentsState, LOCAL_ID));
-  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow({ deferNavigation: !showingCloud });
+  const win = await openMainWindow({ deferNavigation: !showingCloud });
+  if (!win) return false;
   // Already on the person's Cloud: bringing it forward is the whole action.
   if (showingCloud) return true;
   if (!win.webContents.isLoadingMainFrame() && senderIsLocal({ sender: win.webContents })) {
@@ -2047,7 +2203,7 @@ async function connectCloudHome() {
 /** Whether this app's cookie already signs it in to that server. */
 async function cloudHomeSignedIn(origin) {
   try {
-    const response = await session.defaultSession.fetch(`${origin}/api/auth/session`, { credentials: "include", signal: AbortSignal.timeout(5_000) });
+    const response = await appSession().fetch(`${origin}/api/auth/session`, { credentials: "include", signal: AbortSignal.timeout(5_000) });
     return response.ok && (await response.json())?.kind === "session";
   } catch {
     return false;
@@ -2074,7 +2230,7 @@ async function forgetEnvironment(id) {
   if (wasActive) navigateMainWindow(activeOrigin());
   try {
     // Revoke the session on the server while the cookie is still here.
-    const response = await session.defaultSession.fetch(`${env.origin}/api/auth/logout`, { method: "POST", credentials: "include", headers: { origin: env.origin }, signal: AbortSignal.timeout(5_000) });
+    const response = await appSession().fetch(`${env.origin}/api/auth/logout`, { method: "POST", credentials: "include", headers: { origin: env.origin }, signal: AbortSignal.timeout(5_000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
   } catch (error) {
     slog(`forget server: logout skipped (${error?.message ?? error})`);
@@ -2083,7 +2239,7 @@ async function forgetEnvironment(id) {
   try {
     // Logout clears this server's exact cookie. Cookie storage is host-wide,
     // not port-scoped: clearing it here would sign out other saved workspaces.
-    await session.defaultSession.clearStorageData({ origin: env.origin, storages: ["localstorage", "indexdb", "serviceworkers", "cachestorage"] });
+    await appSession().clearStorageData({ origin: env.origin, storages: ["localstorage", "indexdb", "serviceworkers", "cachestorage"] });
   } catch (error) {
     slog(`forget server: storage clear failed: ${error?.message ?? error}`);
   }
@@ -2137,7 +2293,12 @@ function showContextMenu(win, params) {
  *
  * @returns {void}
  */
-function createWindow({ deferNavigation = false } = {}) {
+function createWindow({ deferNavigation = false, unlocked = false } = {}) {
+  // Profile gate: a window opened without the person proving who they are
+  // (several profiles, or a PIN on the open one) stays hidden and never
+  // loads the profile's app until the picker unlocks it (unlockNewWindow).
+  // `unlocked` is passed only right after the launch picker or a switch.
+  const gated = !unlocked && !consumeLaunchUnlock() && windowNeedsUnlock();
   const waitsForSkinSync = process.platform === "win32";
   const primary = screen.getPrimaryDisplay();
   const displays = [primary, ...screen.getAllDisplays().filter((display) => display.id !== primary.id)];
@@ -2150,13 +2311,15 @@ function createWindow({ deferNavigation = false } = {}) {
     // mirrors it over desktop:skin. Keep Windows hidden until that handshake
     // recolors the native caption-button overlay, otherwise a saved light
     // skin still flashes the Midnight-black block on every cold start.
-    show: !waitsForSkinSync && !startupScreen,
+    show: !gated && !waitsForSkinSync && !startupScreen,
     icon: APP_ICON,
     backgroundColor: "#070707",
     autoHideMenuBar: process.platform !== "darwin",
     ...windowChromeOptions(process.platform),
     webPreferences: {
       contextIsolation: true,
+      // The open profile's own storage (profilePartition).
+      session: appSession(),
       preload: path.join(__dirname, "preload.cjs"),
       // The preload exposes the full bridge only to this origin (see preload.cjs).
       // Companion client mode still serves the bundled UI from its own
@@ -2182,8 +2345,8 @@ function createWindow({ deferNavigation = false } = {}) {
     win.setTitle(workspaceWindowTitle(environmentsState, desktopRemoteAccess));
   });
   attachUpdaterWindow(win);
-  if (startupScreen) startupScreen.attach(win, { maximized: restored.maximized });
-  else if (waitsForSkinSync) {
+  if (startupScreen && !gated) startupScreen.attach(win, { maximized: restored.maximized });
+  else if (waitsForSkinSync && !gated) {
     // A broken renderer or preload must not strand the app as an invisible
     // process. Normal startup shows from desktop:skin almost immediately;
     // this is only the bounded recovery path.
@@ -2378,8 +2541,18 @@ function createWindow({ deferNavigation = false } = {}) {
 
   const remote = activeEnvironment(environmentsState);
   if (!serverReady && (desktopRemoteAccess || (app.isPackaged && !remote))) serverUnavailableWindows.add(win);
+  if (gated) {
+    void unlockGatedWindow(win, { deferNavigation });
+    return win;
+  }
   // The confirmed native organisation action supplies the fixed local URL.
   if (deferNavigation) return win;
+  loadMainWindowURL(win);
+  return win;
+}
+
+function loadMainWindowURL(win) {
+  const remote = activeEnvironment(environmentsState);
   if (desktopRemoteAccess) {
     win.loadURL(serverReady ? `http://127.0.0.1:${SERVER_PORT}` : buildErrorPage({ allPortsOccupied: serverStartConflictOnly }));
   } else if (remote) {
@@ -2389,7 +2562,67 @@ function createWindow({ deferNavigation = false } = {}) {
   } else {
     win.loadURL(DEV_URL);
   }
-  return win;
+}
+
+/** The launch picker unlocks the first window of this launch, whichever
+ * path opens it (the default window, or a pending Cloud/organisation link). */
+let launchUnlocked = false;
+function consumeLaunchUnlock() {
+  const unlocked = launchUnlocked;
+  launchUnlocked = false;
+  return unlocked;
+}
+
+/** Whether a new window must pass the profile picker first: the same rule as
+ * launch (several profiles, or a PIN on the open one). A registry that cannot
+ * be read locks rather than guesses. */
+function windowNeedsUnlock() {
+  if (!app.isPackaged || desktopRemoteAccess || !profilesEnabled()) return false;
+  try {
+    return needsLaunchPicker(readRegistry(profilesRoot()));
+  } catch {
+    return true;
+  }
+}
+
+/** Ask who is opening this window. Choosing the open profile (PIN checked)
+ * unlocks it; choosing another one switches to it, which opens that
+ * profile's own window. Null when the picker was closed. */
+async function unlockNewWindow() {
+  const choice = await showProfilePicker();
+  if (!choice) return null;
+  if (choice.id === activeProfileId) return { switched: false };
+  await profileSwitcher.switchTo(choice.id, { passcode: choice.passcode });
+  return { switched: true };
+}
+
+async function unlockGatedWindow(win, { deferNavigation }) {
+  let result = null;
+  try {
+    result = await unlockNewWindow();
+  } catch (error) {
+    slog(`profile unlock failed: ${error?.message ?? error}`);
+  }
+  if (win.isDestroyed()) return;
+  // Closed picker: the window never shows. A switch opened its own window.
+  if (!result || result.switched) {
+    win.destroy();
+    return;
+  }
+  if (!deferNavigation) loadMainWindowURL(win);
+  win.show();
+}
+
+/** For actions that navigate the main window themselves (deep links, the
+ * lending and organisation entries): unlock first, then hand back an
+ * unlocked window, or null when the person closed the picker. */
+async function openMainWindow(options = {}) {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  if (consumeLaunchUnlock() || !windowNeedsUnlock()) return createWindow({ ...options, unlocked: true });
+  const result = await unlockNewWindow();
+  if (!result) return null;
+  if (result.switched) return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  return createWindow({ ...options, unlocked: true });
 }
 
 // Local-control screen preview — served from the main process so the Screen
@@ -2847,7 +3080,7 @@ function publishCloudMoveState(state) {
 /** What the Cloud holds, asked with this app's own session there (none yet: null). */
 async function peekCloudMove(origin) {
   try {
-    const response = await session.defaultSession.fetch(`${origin}/api/cloud-move`, { credentials: "include", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5_000) });
+    const response = await appSession().fetch(`${origin}/api/cloud-move`, { credentials: "include", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5_000) });
     if (!response.ok) { await response.body?.cancel().catch(() => {}); return null; }
     const status = parseCloudMoveStatus(await response.json());
     return status && { contents: status.contents, empty: status.empty, freeBytes: status.freeBytes, previous: status.previous, heldBytes: status.heldBytes };
@@ -3086,6 +3319,453 @@ async function saveWorkspaceCredential(name, value) {
   );
 }
 
+// ── Local profiles ───────────────────────────────────────────────────────
+// One profile = one data folder + one harness process (electron/profiles.mjs).
+
+/** Legacy names (~/.openmausbot) that link to the profiles root: paths saved
+ * under them are re-pointed into the default profile by the first move. */
+function legacyRootLinks() {
+  let root;
+  try {
+    root = fs.realpathSync(profilesRoot());
+  } catch {
+    return [];
+  }
+  return legacyDataDirs(app.getPath("home")).filter((legacy) => {
+    try {
+      return fs.lstatSync(legacy).isSymbolicLink() && fs.realpathSync(legacy) === root;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function profilesEnabled() {
+  return !explicitDesktopDataDir() && activeProfileId !== null;
+}
+
+// Email sign-in to profiles (profile-email-signin.mjs): only with an
+// ASTER-owned account service named by ASTER_ACCOUNTS_URL, never upstream's.
+let profileEmailSignInInstance = null;
+function profileEmailSignIn() {
+  profileEmailSignInInstance ??= createProfileEmailSignIn({
+    root: profilesRoot(),
+    // Supabase Auth when ASTER_SUPABASE_URL + ASTER_SUPABASE_ANON_KEY are
+    // set; the emailed-code service (ASTER_ACCOUNTS_URL) otherwise.
+    supabase: supabaseConfig() ?? undefined,
+    baseURL: profileSignInURL() || undefined,
+  });
+  return profileEmailSignInInstance;
+}
+
+// ── Supabase session per profile (multi-device sync) ──────────────────────
+// Kept only in the OS-encrypted credential store, keyed by profile id, and
+// handed to that profile's server over its private utility-process port.
+
+const SUPABASE_REFRESH_EARLY_MS = 5 * 60_000;
+let supabaseRefreshTimer = null;
+
+function storedSupabaseSession(profileId) {
+  const session = secureCredentials?.supabaseSessions?.[profileId];
+  if (!session || typeof session !== "object") return null;
+  const { accessToken, refreshToken, userId, email, expiresAt } = session;
+  if (typeof accessToken !== "string" || typeof refreshToken !== "string" || typeof userId !== "string" || !Number.isFinite(expiresAt)) return null;
+  return { accessToken, refreshToken, userId, email: typeof email === "string" ? email : "", expiresAt };
+}
+
+async function saveSupabaseSession(profileId, session) {
+  await updateSecureCredentialDocument((credentials) => {
+    const sessions = { ...credentials.supabaseSessions };
+    if (session) {
+      sessions[profileId] = {
+        accessToken: session.accessToken, refreshToken: session.refreshToken,
+        userId: session.userId, email: session.email ?? "", expiresAt: session.expiresAt,
+      };
+    } else {
+      delete sessions[profileId];
+    }
+    credentials.supabaseSessions = sessions;
+    return credentials;
+  }, async () => {});
+}
+
+/** Give the open profile's server its current session (refreshing it when it
+ * is about to expire), or tell it to stop syncing. Never via env or argv. */
+async function sendSupabaseSessionToServer({ forceRefresh = false } = {}) {
+  clearTimeout(supabaseRefreshTimer);
+  supabaseRefreshTimer = null;
+  const proc = serverProc;
+  const profileId = activeProfileId;
+  if (!proc || !profileId) return;
+  const config = supabaseConfig();
+  let session = storedSupabaseSession(profileId);
+  if (config && session && (forceRefresh || session.expiresAt - Date.now() < SUPABASE_REFRESH_EARLY_MS)) {
+    try {
+      const fresh = await profileEmailSignIn().refreshAccount(session.refreshToken);
+      if (fresh.userId !== session.userId) throw new Error("refresh returned a different account");
+      session = { ...fresh, email: fresh.email || session.email };
+      await saveSupabaseSession(profileId, session);
+    } catch (error) {
+      slog(`supabase session refresh failed: ${error?.message ?? error}`);
+      // A refused refresh token means signed out; a network failure retries.
+      if (/refresh token|do not match|invalid/i.test(String(error?.message))) {
+        await saveSupabaseSession(profileId, null).catch(() => {});
+        session = null;
+      } else {
+        supabaseRefreshTimer = setTimeout(() => void sendSupabaseSessionToServer({ forceRefresh: true }), 60_000);
+        supabaseRefreshTimer.unref?.();
+        return;
+      }
+    }
+  }
+  if (proc !== serverProc || profileId !== activeProfileId) return;
+  try {
+    proc.postMessage({
+      type: "aster:supabase-session",
+      session: config && session
+        ? { url: config.url, anonKey: config.anonKey, accessToken: session.accessToken, userId: session.userId, expiresAt: session.expiresAt }
+        : null,
+    });
+  } catch (error) {
+    slog(`supabase session sync failed: ${error?.message ?? error}`);
+  }
+  if (config && session) {
+    supabaseRefreshTimer = setTimeout(
+      () => void sendSupabaseSessionToServer({ forceRefresh: true }),
+      Math.max(30_000, session.expiresAt - Date.now() - SUPABASE_REFRESH_EARLY_MS),
+    );
+    supabaseRefreshTimer.unref?.();
+  }
+}
+
+/** After Supabase sign-in: keep the session (encrypted) for that profile,
+ * hand it to the server if that profile is open, and return what the page
+ * may see (never a token). */
+async function finishAccountSignIn(result) {
+  await saveSupabaseSession(result.profileId, result.session);
+  if (result.profileId === activeProfileId) void sendSupabaseSessionToServer();
+  const { session: _session, ...visible } = result;
+  return { ...visible, state: profilesState() };
+}
+
+function accountInput(input, linkTo) {
+  return {
+    method: input?.method === "signup" || input?.method === "link" ? input.method : "password",
+    email: typeof input?.email === "string" ? input.email : "",
+    password: typeof input?.password === "string" ? input.password : "",
+    ...(linkTo ? { linkTo } : {}),
+  };
+}
+
+function profilesState() {
+  if (!profilesEnabled()) return { enabled: false, activeProfileId: null, profiles: [], switchable: false };
+  const registry = readRegistry(profilesRoot());
+  return {
+    enabled: true,
+    activeProfileId,
+    profiles: publicProfiles({ ...registry, activeProfileId }),
+    // Development runs its server separately; only the packaged app swaps it.
+    switchable: app.isPackaged && !desktopRemoteAccess,
+    emailSignIn: profileEmailSignIn().enabled(),
+    // "supabase" (password / emailed link) or "code" (8-digit emailed code)
+    emailMode: profileEmailSignIn().mode(),
+  };
+}
+
+/** Passcode check with back-off. A profile without a passcode opens freely:
+ * the passcode is an in-app lock, not encryption (see profiles.mjs). */
+async function verifyProfilePasscode(id, passcode) {
+  const registry = readRegistry(profilesRoot());
+  const profile = registry ? findProfile(registry, typeof id === "string" ? id : "") : null;
+  if (!profile) throw new Error("No such profile");
+  if (!profile.passcodeHash) return;
+  // A just-proven sign-in email opens its profile once in place of the PIN
+  // (how someone who forgot it gets back in).
+  if ((typeof passcode !== "string" || !passcode) && profileEmailSignIn().consumeGrant(profile.id)) {
+    profileUnlockLimiter.succeeded(profile.id);
+    return;
+  }
+  const wait = profileUnlockLimiter.retryAfterMs(profile.id);
+  if (wait > 0) throw new Error(`Too many wrong passcodes. Try again in ${Math.ceil(wait / 1000)} seconds.`);
+  if (!verifyPasscode(typeof passcode === "string" ? passcode : "", profile.passcodeHash)) {
+    profileUnlockLimiter.failed(profile.id);
+    throw new Error("That passcode is not right");
+  }
+  profileUnlockLimiter.succeeded(profile.id);
+}
+
+async function chooseLaunchProfile() {
+  const registry = readRegistry(profilesRoot());
+  if (!needsLaunchPicker(registry)) return registry.activeProfileId;
+  return (await showProfilePicker())?.id ?? null;
+}
+
+/** The launch gate: a small local page, shown before any profile's server
+ * starts, so a locked profile's data is never served until it is unlocked. */
+let openProfilePicker = null;
+function showProfilePicker() {
+  // One picker at a time: a second new-window request joins the open one.
+  if (openProfilePicker) {
+    openProfilePicker.window?.focus();
+    return openProfilePicker.promise;
+  }
+  const entry = { window: null, promise: null };
+  entry.promise = new Promise((resolve) => {
+    let settled = false;
+    const picker = new BrowserWindow({
+      width: 440,
+      height: 580,
+      resizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      title: "Who's using ASTER?",
+      icon: APP_ICON,
+      backgroundColor: "#070707",
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        preload: path.join(__dirname, "profile-picker-preload.cjs"),
+      },
+    });
+    entry.window = picker;
+    const fromPicker = (event) => !picker.isDestroyed() && event.sender === picker.webContents;
+    const finish = (choice) => {
+      if (settled) return;
+      settled = true;
+      openProfilePicker = null;
+      for (const channel of ["state", "choose", "email-start", "email-verify", "set-pin", "account-start", "account-wait", "account-cancel"]) ipcMain.removeHandler(`profile-picker:${channel}`);
+      if (!picker.isDestroyed()) picker.destroy();
+      resolve(choice);
+    };
+    ipcMain.handle("profile-picker:state", (event) => {
+      if (!fromPicker(event)) throw new Error("forbidden");
+      const registry = readRegistry(profilesRoot());
+      return {
+        activeProfileId: registry.activeProfileId,
+        profiles: publicProfiles(registry),
+        emailSignIn: profileEmailSignIn().enabled(),
+        emailMode: profileEmailSignIn().mode(),
+      };
+    });
+    // Supabase: password sign-in / sign-up / emailed link. Tokens stay here.
+    ipcMain.handle("profile-picker:account-start", async (event, input) => {
+      if (!fromPicker(event)) throw new Error("forbidden");
+      const started = await profileEmailSignIn().startAccount(accountInput(input));
+      if (started.status === "signed-in") return { status: "signed-in", result: await finishAccountSignIn(started.result) };
+      return started;
+    });
+    ipcMain.handle("profile-picker:account-wait", async (event, ticket) => {
+      if (!fromPicker(event)) throw new Error("forbidden");
+      return finishAccountSignIn(await profileEmailSignIn().waitAccount(String(ticket)));
+    });
+    ipcMain.handle("profile-picker:account-cancel", (event, ticket) => {
+      if (!fromPicker(event)) throw new Error("forbidden");
+      profileEmailSignIn().cancelAccount(String(ticket));
+      return true;
+    });
+    ipcMain.handle("profile-picker:email-start", (event, email) => {
+      if (!fromPicker(event)) throw new Error("forbidden");
+      return profileEmailSignIn().start(email);
+    });
+    // Code checked first; only then is the email's profile found or made.
+    ipcMain.handle("profile-picker:email-verify", (event, email, code) => {
+      if (!fromPicker(event)) throw new Error("forbidden");
+      return profileEmailSignIn().findOrCreate(email, code);
+    });
+    // A PIN may be set here only right after that profile's email was proven.
+    ipcMain.handle("profile-picker:set-pin", (event, id, pin) => {
+      if (!fromPicker(event)) throw new Error("forbidden");
+      if (typeof id !== "string" || !profileEmailSignIn().hasGrant(id)) throw new Error("Sign in with your email again to set a PIN");
+      updateProfile(profilesRoot(), id, { passcode: typeof pin === "string" ? pin : "" });
+      return true;
+    });
+    ipcMain.handle("profile-picker:choose", async (event, id, passcode) => {
+      if (!fromPicker(event)) throw new Error("forbidden");
+      await verifyProfilePasscode(id, passcode);
+      // The PIN rides along only so a switch to another profile can be made
+      // without asking twice; it is never stored.
+      finish({ id, passcode: typeof passcode === "string" ? passcode : undefined });
+      return true;
+    });
+    picker.on("closed", () => finish(null));
+    picker.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    picker.webContents.on("will-navigate", (event) => event.preventDefault());
+    picker.once("ready-to-show", () => picker.show());
+    void picker.loadFile(path.join(__dirname, "profile-picker.html"));
+  });
+  openProfilePicker = entry;
+  return entry.promise;
+}
+
+const SWITCHING_PAGE = "data:text/html;charset=utf-8," + encodeURIComponent(
+  `<body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#070707;color:#fcfcfc99;font:15px -apple-system,system-ui">Switching profile…</body>`,
+);
+
+// The outgoing profile's app windows, retired once the next one is up.
+let outgoingProfileWindows = [];
+const profileSwitcher = createProfileSwitcher({
+  getActive: () => activeProfileId,
+  verify: verifyProfilePasscode,
+  // Each profile's pages already keep their own storage (profilePartition);
+  // nothing of the outgoing profile is copied anywhere.
+  saveRendererState: async () => {},
+  async showSwitching() {
+    // A phone paired to this profile must not reach the next one, and the
+    // shared browser viewer must not keep this profile's pages or sign-ins.
+    await stopDesktopCompanion({ remember: false }).catch(() => {});
+    if (desktopViewerWindow && !desktopViewerWindow.isDestroyed()) desktopViewerWindow.destroy();
+    await session.fromPartition("openmausbot-desktop-viewer").clearStorageData().catch(() => {});
+    outgoingProfileWindows = BrowserWindow.getAllWindows()
+      .filter((win) => !win.isDestroyed() && win.webContents.session === appSession());
+    for (const win of outgoingProfileWindows) void win.loadURL(SWITCHING_PAGE).catch(() => {});
+  },
+  // Deliberate stop: no crash-recovery restart (server-supervisor.mjs).
+  stopServer: () => serverSupervisor.stopCurrent(),
+  releaseLease: () => releaseDesktopDataDirLease(),
+  acquireLease: (id) => {
+    desktopDataDirLease = acquireDataDirLease(profileDir(profilesRoot(), id), {});
+  },
+  setActive: (id) => {
+    setActiveProfile(profilesRoot(), id);
+    activeProfileId = id;
+  },
+  async prepareProfile() {
+    desktopMutationToken = randomBytes(32).toString("base64url");
+    configureAppSession(appSession());
+    await secureComposioConfig();
+    await secureWorkspaceConfig();
+  },
+  startServer: () => startServerPackaged(),
+  async restoreRendererState() {
+    setLocalOrigin(rendererOrigin());
+    // A window's session is fixed at creation: open the profile's window in
+    // its own partition, then retire the outgoing profile's windows.
+    const previous = outgoingProfileWindows;
+    outgoingProfileWindows = [];
+    // The person just chose (and unlocked) this profile.
+    const next = createWindow({ unlocked: true });
+    for (const win of previous) {
+      if (win !== next && !win.isDestroyed()) win.destroy();
+    }
+  },
+  log: slog,
+});
+
+function assertProfilesSwitchable() {
+  const state = profilesState();
+  if (!state.enabled) throw new Error("Profiles are off while ASTER_DATA_DIR or OMB_DATA_DIR pins a data folder");
+  if (!state.switchable) throw new Error("Switching profiles needs the installed app; in development restart the dev server instead");
+}
+
+ipcMain.handle("profiles:list", localOnly("profiles:list", () => profilesState()));
+ipcMain.handle("profiles:create", localOnly("profiles:create", (_event, input) => {
+  if (!profilesEnabled()) throw new Error("Profiles are off while a data folder is pinned");
+  const created = createProfile(profilesRoot(), {
+    name: input?.name,
+    avatar: input?.avatar,
+    passcode: typeof input?.passcode === "string" && input.passcode ? input.passcode : undefined,
+  });
+  return { ...profilesState(), createdProfileId: created.id };
+}));
+ipcMain.handle("profiles:switch", localOnly("profiles:switch", async (_event, id, passcode) => {
+  assertProfilesSwitchable();
+  if (typeof id !== "string") throw new Error("No such profile");
+  await profileSwitcher.switchTo(id, { passcode });
+  return profilesState();
+}));
+ipcMain.handle("profiles:email-start", localOnly("profiles:email-start", (_event, email) => {
+  if (!profilesEnabled()) throw new Error("Profiles are off while a data folder is pinned");
+  return profileEmailSignIn().start(email);
+}));
+// Verify the emailed code, then open or create that email's profile. Never
+// looks anything up for an unproven address.
+ipcMain.handle("profiles:findOrCreateByEmail", localOnly("profiles:findOrCreateByEmail", async (_event, email, code) => {
+  if (!profilesEnabled()) throw new Error("Profiles are off while a data folder is pinned");
+  const result = await profileEmailSignIn().findOrCreate(email, code);
+  return { ...result, state: profilesState() };
+}));
+// Bind a proven email to the open profile only.
+ipcMain.handle("profiles:linkEmail", localOnly("profiles:linkEmail", async (_event, email, code) => {
+  if (!profilesEnabled()) throw new Error("Profiles are off while a data folder is pinned");
+  await profileEmailSignIn().link(activeProfileId, email, code);
+  return profilesState();
+}));
+ipcMain.handle("profiles:account-start", localOnly("profiles:account-start", async (_event, input) => {
+  if (!profilesEnabled()) throw new Error("Profiles are off while a data folder is pinned");
+  // input.link binds the account to the open profile instead of choosing one
+  const started = await profileEmailSignIn().startAccount(accountInput(input, input?.link ? activeProfileId : undefined));
+  if (started.status === "signed-in") return { status: "signed-in", result: await finishAccountSignIn(started.result) };
+  return started;
+}));
+ipcMain.handle("profiles:account-wait", localOnly("profiles:account-wait", async (_event, ticket) =>
+  finishAccountSignIn(await profileEmailSignIn().waitAccount(String(ticket)))));
+ipcMain.handle("profiles:account-cancel", localOnly("profiles:account-cancel", (_event, ticket) => {
+  profileEmailSignIn().cancelAccount(String(ticket));
+  return true;
+}));
+/** Stop syncing the open profile (its local data stays). */
+ipcMain.handle("profiles:account-signout", localOnly("profiles:account-signout", async () => {
+  if (!profilesEnabled()) throw new Error("Profiles are off while a data folder is pinned");
+  await saveSupabaseSession(activeProfileId, null);
+  await sendSupabaseSessionToServer();
+  return profilesState();
+}));
+ipcMain.handle("profiles:set-pin-after-email", localOnly("profiles:set-pin-after-email", (_event, id, pin) => {
+  if (typeof id !== "string" || !profileEmailSignIn().hasGrant(id)) throw new Error("Sign in with your email again to set a PIN");
+  updateProfile(profilesRoot(), id, { passcode: typeof pin === "string" ? pin : "" });
+  return profilesState();
+}));
+ipcMain.handle("profiles:unlock", localOnly("profiles:unlock", async (_event, id, passcode) => {
+  await verifyProfilePasscode(id, passcode);
+  return true;
+}));
+ipcMain.handle("profiles:update", localOnly("profiles:update", async (_event, id, changes) => {
+  if (!profilesEnabled()) throw new Error("Profiles are off while a data folder is pinned");
+  // Changing a locked profile's name or passcode takes its current passcode.
+  await verifyProfilePasscode(id, changes?.currentPasscode);
+  updateProfile(profilesRoot(), id, {
+    ...(typeof changes?.name === "string" ? { name: changes.name } : {}),
+    ...(typeof changes?.passcode === "string" ? { passcode: changes.passcode } : {}),
+  });
+  return profilesState();
+}));
+ipcMain.handle("profiles:delete", localOnly("profiles:delete", async (_event, id, passcode) => {
+  if (!profilesEnabled()) throw new Error("Profiles are off while a data folder is pinned");
+  if (id === activeProfileId) throw new Error("Switch to another profile before removing this one");
+  await verifyProfilePasscode(id, passcode);
+  const folder = removeProfile(profilesRoot(), id);
+  // Recoverable: the folder goes to the Trash, never straight to deletion.
+  try {
+    await shell.trashItem(folder);
+  } catch (error) {
+    slog(`profile folder not moved to Trash (${error?.message ?? error}); left at ${folder}`);
+  }
+  const partition = profilePartition(id);
+  if (partition) await session.fromPartition(partition).clearStorageData().catch(() => {});
+  return profilesState();
+}));
+/** The Claude sign-in every profile shares: a `claude setup-token` token,
+ * kept in the OS-encrypted credential store and handed to each profile's
+ * server at start (server/engine-homes.ts). Restarts the open profile's
+ * server so it applies now. */
+ipcMain.handle("profiles:set-shared-claude-token", localOnly("profiles:set-shared-claude-token", async (_event, value) => {
+  assertProfilesSwitchable();
+  const token = typeof value === "string" ? value.trim() : "";
+  if (token && (token.length > 4096 || /\s/.test(token))) throw new Error("That does not look like a Claude token");
+  if (app.isPackaged && !(await safeStorage.isAsyncEncryptionAvailable())) {
+    throw new Error("The operating-system credential store is unavailable");
+  }
+  await updateSecureCredentialDocument((credentials) => {
+    if (token) credentials.claudeSharedOAuthToken = token;
+    else delete credentials.claudeSharedOAuthToken;
+    return credentials;
+  }, async () => {});
+  await profileSwitcher.switchTo(activeProfileId, { restart: true });
+  return { configured: Boolean(token) };
+}));
+
 ipcMain.handle("credential:set", localOnly("credential:set", (_event, name, value) =>
   saveWorkspaceCredential(name, value),
 ));
@@ -3134,7 +3814,7 @@ app.whenReady().then(async () => {
   await evictStartupCacheOnce({
     userData: app.getPath("userData"),
     currentVersion: app.getVersion(),
-    clearCache: () => session.defaultSession.clearCache(),
+    clearCache: () => appSession().clearCache(),
     log: slog,
   });
   if (process.platform === "win32") {
@@ -3159,17 +3839,24 @@ app.whenReady().then(async () => {
   });
   await startupScreen.ready;
   if (desktopShutdownStarted) return;
-  session.defaultSession.on("will-download", (_event, item) => {
-    item.setSavePath(collisionFreeDownloadPath(app.getPath("downloads"), item.getFilename()));
-  });
   if (app.isPackaged) {
     try {
       // Acquire before either plaintext credential migration reads or writes
       // config.json. The parent retains ownership across utility-child port
       // fallbacks and restarts for the entire desktop process lifetime.
-      desktopDataDirLease = acquireDataDirLease(desktopDataDir(), {
-        legacyDataDir: path.join(app.getPath("home"), ".opengrokbot"),
-      });
+      // The default folder moves from ~/.openmausbot (or ~/.opengrokbot) to
+      // ~/.aster here, before anything opens it; an explicit OMB_DATA_DIR
+      // is left exactly where it points.
+      if (explicitDesktopDataDir()) {
+        desktopDataDirLease = acquireDataDirLease(explicitDesktopDataDir(), {});
+      } else {
+        // Profiles: hold the root first (an older ASTER running on the flat
+        // folder blocks us here), then turn a flat ~/.aster into the default
+        // profile before anything opens a file inside it.
+        rootDataDirLease = acquireDataDirLease(profilesRoot(), { legacyDataDirs: legacyDataDirs(app.getPath("home")) });
+        const migrated = ensureProfiles(profilesRoot(), { aliases: legacyRootLinks() });
+        if (migrated !== "none") slog(`profiles: ${migrated} ${profilesRoot()}`);
+      }
     } catch (error) {
       dialog.showErrorBox(
         "ASTER could not start safely",
@@ -3178,13 +3865,38 @@ app.whenReady().then(async () => {
       app.quit();
       return;
     }
+    if (!explicitDesktopDataDir()) {
+      // Who is using the app decides which folder the server may open, so
+      // this runs before any credential migration reads a config.json.
+      const chosen = await chooseLaunchProfile();
+      if (!chosen || desktopShutdownStarted) {
+        app.quit();
+        return;
+      }
+      launchUnlocked = true;
+      try {
+        setActiveProfile(profilesRoot(), chosen);
+        activeProfileId = chosen;
+        desktopDataDirLease = acquireDataDirLease(profileDir(profilesRoot(), chosen), {});
+      } catch (error) {
+        dialog.showErrorBox("ASTER could not open this profile", error?.message ?? "Another process is using this profile.");
+        app.quit();
+        return;
+      }
+    }
+  } else if (!explicitDesktopDataDir()) {
+    // Development: the separately started dev server reads the same registry
+    // (server/config.ts); follow it, never migrate from here.
+    try {
+      activeProfileId = readRegistry(profilesRoot())?.activeProfileId ?? null;
+    } catch {
+      activeProfileId = null;
+    }
   }
   if (app.isPackaged) {
     app.setAsDefaultProtocolClient("openmausbot");
-    // Chromium adds this capability below JavaScript, so renderer requests
-    // can mutate the local harness while a Full-access shell using curl
-    // cannot impersonate the person operating the desktop app.
-    installDesktopMutationHeader();
+    // The desktop capability header is installed per app session in
+    // configureAppSession(), below, once the profile is known.
   }
   if (process.platform === "darwin") app.dock.setIcon(APP_ICON);
   secureCredentials = await loadSecureCredentials();
@@ -3218,53 +3930,7 @@ app.whenReady().then(async () => {
   // short-lived one-shot intent, then calls getDisplayMedia in the same click.
   // The handler binds that request to the same frame/origin, rejects audio,
   // and requires Electron's active user-gesture signal.
-  if (process.platform === "darwin" || process.platform === "linux") {
-    session.defaultSession.setDisplayMediaRequestHandler(
-      (request, callback) => {
-        displayMediaRequestCount += 1;
-        if (!displayMediaGuard.consume(request, rendererOrigin())) {
-          respondToDisplayMediaRequest(callback, {});
-          return;
-        }
-
-        const capabilities = desktopCapabilities({
-          platform: process.platform,
-          env: process.env,
-          packaged: app.isPackaged,
-        });
-        const captureHost =
-          process.platform === "darwin" ? "darwin" : capabilities.host.session;
-        if (!capabilities.screenPreview.available) {
-          respondToDisplayMediaRequest(callback, {});
-          return;
-        }
-
-        desktopCapturer
-          .getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } })
-          .then((sources) => {
-            const source = selectCaptureSource({
-              sources,
-              host: captureHost,
-              primaryDisplayId:
-                process.platform === "linux" && captureHost === "x11"
-                  ? screen.getPrimaryDisplay().id
-                  : null,
-            });
-            if (!source) {
-              console.warn(
-                `[screen-preview] rejected ${captureHost} source set (${sources.length} candidates)`,
-              );
-            }
-            respondToDisplayMediaRequest(callback, source ? { video: source } : {});
-          })
-          .catch((error) => {
-            console.warn("[screen-preview] source discovery failed:", error);
-            respondToDisplayMediaRequest(callback, {});
-          });
-      },
-      { useSystemPicker: false },
-    );
-  }
+  configureAppSession(appSession());
   registerCuaIpc();
   androidDevice.registerIpc(ipcMain);
   registerUpdaterIpc();
@@ -3314,14 +3980,6 @@ app.whenReady().then(async () => {
   // Device permissions (microphone, notifications, clipboard) are for the
   // local UI only; privileged capabilities (camera, geolocation, USB, MIDI,
   // serial) stay off. Client mode's loopback relay is the local UI.
-  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-    const requesting = details?.requestingUrl ?? contents?.getURL?.() ?? "";
-    callback(appPermissionAllowed(permission, requesting, rendererOrigin(), details));
-  });
-  session.defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
-    const requesting = requestingOrigin || contents?.getURL?.() || "";
-    return appPermissionAllowed(permission, requesting, rendererOrigin(), details);
-  });
   environmentsState = readEnvironments();
   // Maintainer grants never start while computer sharing is off: no poll
   // loop, no registration, no grant replay from disk. Lending to the person's
@@ -3340,7 +3998,10 @@ app.whenReady().then(async () => {
   // first would let the action abort that unawaited navigation immediately.
   const deliveredOrganizationEntry = await deliverOrganizationEntry();
   const deliveredCloudEntry = await cloudEntry.ready();
-  if (!restoredOrganizationEntry && !deliveredOrganizationEntry && !deliveredCloudEntry && (!mainWindow || mainWindow.isDestroyed())) createWindow();
+  if (!restoredOrganizationEntry && !deliveredOrganizationEntry && !deliveredCloudEntry && (!mainWindow || mainWindow.isDestroyed())) {
+    // The launch picker already chose and unlocked this profile.
+    createWindow({ unlocked: true });
+  }
   // Reconcile incomplete setup and resume interrupted sign-out only after the
   // local app is usable. This background network work never gates LAN pairing
   // or the first window.
@@ -3465,5 +4126,14 @@ function releaseDesktopDataDirLease() {
 // helpers shut down. will-quit is the final Electron lifecycle boundary; the
 // process hook covers app.exit()/fatal exits that bypass it.
 app.on("will-quit", releaseDesktopDataDirLease);
+app.on("will-quit", () => {
+  if (!rootDataDirLease) return;
+  try {
+    rootDataDirLease.release();
+    rootDataDirLease = null;
+  } catch (error) {
+    slog(`profiles root lease release failed: ${error?.message ?? error}`);
+  }
+});
 app.on("will-quit", () => desktopTray?.destroy());
 process.once("exit", releaseDesktopDataDirLease);

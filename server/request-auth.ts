@@ -402,8 +402,9 @@ export interface ResolveOptions {
   streamPath: string;
   url: URL;
   /** Packaged desktop capability, delivered over Electron's private child
-   * port. When present, originless loopback callers may still read but every
-   * public mutation must prove it came through the desktop's web session. */
+   * port. When present, every originless loopback request (reads and the
+   * event stream too, not just mutations) must prove it came through the
+   * desktop's web session, except the agent and pairing routes. */
   loopbackMutationToken?: string;
   /** Separate private capability held by the authenticated phone relay. */
   companionMutationToken?: string;
@@ -444,6 +445,19 @@ function mutatingPublicRoute(method: string, path: string): boolean {
     path !== "/api/auth/pair" &&
     // The same exchange under the shape the companion apps send.
     path !== "/api/pair";
+}
+
+/** Routes an originless loopback caller may reach without the desktop's
+ * capability. Agent integrations carry their own per-boot authorization and
+ * the pairing-code exchange is authorized by the one-time code; everything
+ * else, reads included, is the person's data and needs the desktop window or
+ * a paired session. A CORS preflight carries no data either way. */
+function desktopCapabilityExempt(method: string, path: string): boolean {
+  return method.toUpperCase() === "OPTIONS" ||
+    path.startsWith("/api/internal/") ||
+    path === "/api/testing/internal-capability" ||
+    path === "/api/auth/pair" ||
+    path === "/api/pair";
 }
 
 function secureTokenMatch(actual: string | undefined, expected: string): boolean {
@@ -518,10 +532,17 @@ export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions
     }
     if (
       options.loopbackMutationToken !== undefined &&
-      mutatingPublicRoute(method, path) &&
+      !desktopCapabilityExempt(method, path) &&
       !secureTokenMatch(headerValue(req.headers[DESKTOP_OWNER_HEADER]), options.loopbackMutationToken)
     ) {
-      return deny(403, "forbidden: this change must come from the desktop app or a paired device");
+      // Under the packaged desktop every local process shares 127.0.0.1 (a
+      // bot's shell, another person's terminal on this Mac). Reads and the
+      // event stream are gated like changes, so only the desktop window (its
+      // session attaches the capability below JavaScript) or a paired
+      // session can see this profile's chats.
+      return deny(403, mutatingPublicRoute(method, path)
+        ? "forbidden: this change must come from the desktop app or a paired device"
+        : "forbidden: this request must come from the desktop app or a paired device");
     }
     if (options.loopbackMutationToken === undefined && options.loopbackTrust === "service") {
       // The CLI that started this server may still print a pairing code.

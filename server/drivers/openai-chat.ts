@@ -2,6 +2,7 @@ import type {
   DriverCreateInput,
   ModelCatalog,
   ProviderInstance,
+  ProviderSnapshot,
   RuntimeEvent,
   RuntimeEventListener,
   SendTurnInput,
@@ -100,6 +101,12 @@ interface RuntimeOptions<Config> {
   tools?: boolean;
   /** Opt-in structured images and harness-authorized computer/browser MCP. */
   computerUse?: boolean;
+  /** A local server that takes no key (Ollama): turns run without one and no
+   * Authorization header is sent. */
+  keyless?: boolean;
+  /** Availability for runtimes that are not gated by a key (a local server
+   * that may not be running). */
+  snapshot?: () => Promise<ProviderSnapshot>;
 }
 
 const usageFrom = (usage: CompletionJson["usage"]): Usage | null =>
@@ -183,7 +190,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const response = await fetch(`${options.apiUrl}/chat/completions`, {
         method: "POST",
         ...(messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url")) ? { redirect: "error" as const } : {}),
-        headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json" },
+        headers: options.apiKey
+          ? { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json" }
+          : { "content-type": "application/json" },
         body: JSON.stringify({
           ...options.requestBody(model, messages, stream),
           ...(tools.length ? { tools } : {}),
@@ -359,7 +368,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   };
 
   const sendTurn = async (turn: SendTurnInput) => {
-    if (!options.apiKey) throw new Error(options.missingKeyError);
+    if (!options.apiKey && !options.keyless) throw new Error(options.missingKeyError);
     if (active.has(turn.threadId)) throw new Error("a turn is already running on this thread");
     if (options.computerUse && (turn.images?.length || turn.integrations?.computer || turn.integrations?.localComputer || turn.integrations?.browser)) assertImageTransport(options.apiUrl);
 
@@ -658,9 +667,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       return options.models();
     },
     ...(options.refreshModels ? { refreshModels: options.refreshModels } : {}),
-    snapshot: async () => options.apiKey
+    snapshot: options.snapshot ?? (async () => options.apiKey
       ? { state: "available", authenticated: true, version: null, ...(options.billing ? { billing: options.billing } : {}) }
-      : { state: "unavailable", reason: options.unavailableReason },
+      : { state: "unavailable", reason: options.unavailableReason }),
     adapter: {
       provider: options.driverKind,
       capabilities: { ...(options.computerUse ? { computerMcp: options.tools !== false,

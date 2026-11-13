@@ -33,6 +33,7 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  *   now?: () => number,
  *   sleep?: (ms: number) => Promise<void>,
  *   fetchImpl?: typeof fetch,
+ *   headers?: Record<string, string>,
  * }} options
  * @returns {Promise<{ outcome: "ready" | "foreign-owner" | "timeout" | "exited" }>}
 */
@@ -44,6 +45,9 @@ export async function pollServerIdentity({
   now = Date.now,
   sleep = defaultSleep,
   fetchImpl = globalThis.fetch,
+  // The desktop capability: without it a packaged server answers only the
+  // public { app } shape, which carries no pid to identify our own child.
+  headers = {},
 }) {
   const startedAt = now();
   const deadline = startedAt + bootTimeoutMs;
@@ -56,6 +60,7 @@ export async function pollServerIdentity({
     try {
       res = await fetchImpl(`http://127.0.0.1:${port}/api/health`, {
         signal: AbortSignal.timeout(remainingMs),
+        headers,
       });
     } catch {
       // Not up yet, or this probe ran into the wall-clock budget — either way

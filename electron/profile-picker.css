@@ -1,0 +1,25 @@
+:root { color-scheme: dark; --bg: #070707; --fg: #fcfcfc; --muted: #fcfcfc99; --line: #ffffff1f; --accent: #8b7cff; --danger: #ff6b6b; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--fg); font: 15px -apple-system, system-ui, sans-serif; display: flex; align-items: center; justify-content: center; -webkit-user-select: none; user-select: none; }
+main { width: 100%; max-width: 360px; padding: 24px 16px; }
+h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; text-align: center; }
+.hint { color: var(--muted); margin: 0 0 20px; text-align: center; line-height: 1.45; }
+ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 320px; overflow: auto; }
+li button { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: #ffffff0a; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+li button:hover, li button:focus-visible { background: #ffffff14; outline: none; border-color: var(--accent); }
+.avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: #0b0b0f; font-weight: 700; flex: none; }
+.name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag { color: var(--muted); font-size: 12px; }
+form { display: grid; gap: 10px; margin-top: 4px; }
+input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #ffffff0d; color: var(--fg); font: inherit; }
+input:focus { outline: none; border-color: var(--accent); }
+.row { display: flex; gap: 8px; justify-content: flex-end; }
+.row button { padding: 9px 16px; border-radius: 10px; border: 0; font: inherit; cursor: pointer; background: var(--accent); color: #0b0b0f; font-weight: 600; }
+.row button.secondary { background: #ffffff14; color: var(--fg); font-weight: 500; }
+#error { color: var(--danger); min-height: 1.4em; margin: 12px 0 0; text-align: center; }
+button.link { margin-top: 14px; width: 100%; background: none; border: 0; color: var(--accent); font: inherit; cursor: pointer; padding: 6px; }
+button.link:hover { text-decoration: underline; }
+label { color: var(--muted); font-size: 13px; }
+.pin { text-align: center; letter-spacing: 0.35em; }
+.note { color: var(--muted); font-size: 12.5px; margin: 0; line-height: 1.4; }
+.email { color: var(--muted); font-size: 12px; display: block; }

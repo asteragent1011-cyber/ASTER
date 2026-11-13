@@ -4,7 +4,8 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
-import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
+import { DATA_DIR, PROFILE_ID, stripWorkspaceCredentialEnv } from "../config.ts";
+import { sharedAuthDir, shareCredentialFile } from "../engine-homes.ts";
 import { writeFileAtomic } from "../atomic.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import type { ModelCatalog } from "../contracts.ts";
@@ -131,10 +132,26 @@ export async function prepareAntigravityProfile(input: {
   tempDirectory?: string;
   /** Test seam for the Windows-only TEMP handling. */
   platform?: NodeJS.Platform;
+  /** Where every local profile's one Antigravity sign-in lives; null keeps
+   * the sign-in inside this profile only. Defaults to ~/.aster/shared-auth
+   * on a profile's server (engine-homes.ts). */
+  sharedTokenDirectory?: string | null;
 }): Promise<AntigravityProfile> {
   const directory = resolve(input.profileDirectory ?? antigravityProfileDirectory(input.instanceId, input.baseDir));
   const acpDirectory = join(directory, "antigravity-acp");
   await mkdir(acpDirectory, { recursive: true, mode: 0o700 });
+  // One Google sign-in for every local profile: the token file is shared,
+  // while this profile's Antigravity history stays in its own folder.
+  const sharedTokenDirectory = input.sharedTokenDirectory !== undefined
+    ? input.sharedTokenDirectory
+    : PROFILE_ID ? join(sharedAuthDir(), "antigravity", createHash("sha256").update(input.instanceId).digest("hex")) : null;
+  if (sharedTokenDirectory) {
+    try {
+      shareCredentialFile(join(acpDirectory, "acp_token.json"), join(sharedTokenDirectory, "acp_token.json"));
+    } catch (error) {
+      console.warn(`[antigravity] could not share the sign-in with this profile: ${(error as Error).message}`);
+    }
+  }
   if (process.platform !== "win32") {
     const { chmod } = await import("node:fs/promises");
     await chmod(directory, 0o700);

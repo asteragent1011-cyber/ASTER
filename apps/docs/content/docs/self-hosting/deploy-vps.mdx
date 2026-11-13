@@ -93,9 +93,9 @@ pnpm aster login          # once: an emailed code signs this machine in and rese
 pnpm aster serve --tunnel # runs the server there and prints the pairing link with a QR code
 ```
 
-`login` asks for your email, sends an 8-digit code, and prints the address it reserved for this machine. `serve --tunnel` downloads `cloudflared` on the first run (a pinned version with a verified digest, into `~/.openmausbot`), starts the server, connects the tunnel, and after a few seconds prints `tunnel: live at https://…`. Leave it running; see "Keep it running" for a service.
+`login` asks for your email, sends an 8-digit code, and prints the address it reserved for this machine. `serve --tunnel` downloads `cloudflared` on the first run (a pinned version with a verified digest, into `~/.aster`), starts the server, connects the tunnel, and after a few seconds prints `tunnel: live at https://…`. Leave it running; see "Keep it running" for a service.
 
-The account credentials live in `~/.openmausbot/tunnel-account.json`, readable only by your user. `pnpm aster logout` releases the address.
+The account credentials live in `~/.aster/tunnel-account.json`, readable only by your user. `pnpm aster logout` releases the address.
 
 The managed `--tunnel` address and its account are a service operated by the upstream OpenMausBot project, not by ASTER. Use path B or C to stay on your own infrastructure.
 
@@ -191,7 +191,7 @@ engines you use. For path B, run the installed CLI inside the container, for
 example `docker compose exec omb claude`.
 
 Engine logins belong to the service user's home (for example `~/.codex` and
-`~/.claude`), separately from ASTER's `~/.openmausbot`. Keep that home when
+`~/.claude`), separately from ASTER's `~/.aster`. Keep that home when
 restarting or upgrading. The systemd example below includes `~/.local/bin` in PATH.
 
 ## Pair your first device
@@ -298,7 +298,7 @@ credentials, and paired sessions). Run it from the service account's shell:
 ```sh
 umask 077
 backup_dir=$(mktemp -d "$PWD/openmausbot-backup.XXXXXX")
-tar czf "$backup_dir/openmausbot-data.tgz" -C "$HOME" .openmausbot
+tar czf "$backup_dir/aster-data.tgz" -C "$HOME" .aster
 ```
 
 A full backup also needs your engine credential/configuration paths, such as
@@ -314,7 +314,7 @@ volume name, so use your actual volume name if you changed the Compose project:
 ```sh
 docker compose stop omb
 backup_dir=$(mktemp -d "$PWD/openmausbot-backup.XXXXXX")
-docker run --rm -v deploy_data:/data:ro -v "$backup_dir":/b alpine sh -c 'umask 077; tar czf /b/openmausbot-data.tgz -C /data .'
+docker run --rm -v deploy_data:/data:ro -v "$backup_dir":/b alpine sh -c 'umask 077; tar czf /b/aster-data.tgz -C /data .'
 ```
 
 Each command creates a fresh private folder in the current directory, so it

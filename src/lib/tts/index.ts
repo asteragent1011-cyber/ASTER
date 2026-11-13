@@ -32,6 +32,21 @@ interface SpeakOptions {
   voiceId?: string;
   botId?: string;
   messageId?: string;
+  /** With no voice provider set up on the harness, speak with this
+   * computer's built-in voice instead of failing. Voice mode asks for this:
+   * a spoken conversation that never answers aloud is broken, while a
+   * read-aloud button can just say what to set up. */
+  systemVoiceFallback?: boolean;
+}
+
+const VOICE_NOT_SET_UP = "Set up a voice provider in an agent profile on this computer, then pick a voice for the agent.";
+
+function systemSpeechAvailable(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.speechSynthesis !== "undefined" &&
+    typeof window.SpeechSynthesisUtterance !== "undefined"
+  );
 }
 
 type TtsPrepareBody = { ready?: boolean; utterances?: string[]; error?: string };
@@ -146,7 +161,17 @@ export class Speaker {
     }
     let utterances: string[];
     try {
-      utterances = await this.prepare(text, opts.voiceId, controller.signal);
+      const prepared = await this.prepare(text, opts.voiceId, controller.signal);
+      if (!prepared.ready) {
+        if (!live()) return;
+        if (opts.systemVoiceFallback && systemSpeechAvailable()) {
+          await this.speakWithLocalSystem(text, opts, live);
+          if (this.request === controller) this.request = null;
+          return;
+        }
+        throw new Error(VOICE_NOT_SET_UP);
+      }
+      utterances = prepared.utterances;
     } catch (e) {
       if (live()) this.set({ ...IDLE, error: e instanceof Error ? e.message : String(e) });
       if (this.request === controller) this.request = null;
@@ -251,7 +276,7 @@ export class Speaker {
     });
   }
 
-  private async prepare(text: string, voiceId: string | undefined, signal: AbortSignal): Promise<string[]> {
+  private async prepare(text: string, voiceId: string | undefined, signal: AbortSignal): Promise<{ ready: boolean; utterances: string[] }> {
     const res = await fetch("/api/tts/prepare", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -260,10 +285,7 @@ export class Speaker {
     });
     const body: TtsPrepareBody = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.error ?? `the voice service returned ${res.status}`);
-    if (!body.ready) {
-      throw new Error("Set up a voice provider in an agent profile on this computer, then pick a voice for the agent.");
-    }
-    return body.utterances ?? [];
+    return { ready: body.ready === true, utterances: body.utterances ?? [] };
   }
 
   private async render(text: string, voiceId: string | undefined, signal: AbortSignal): Promise<Blob> {

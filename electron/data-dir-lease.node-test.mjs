@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir, uptime as osUptime } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,7 +12,7 @@ import {
 } from "./data-dir-lease.mjs";
 
 const MODULE_URL = new URL("./data-dir-lease.mjs", import.meta.url).href;
-const LEASE_NAME = "openmausbot-server.lease";
+const LEASE_NAME = "aster-server.lease";
 const roots = [];
 
 function temporaryDirectory(name = "data") {
@@ -315,7 +315,7 @@ test("a foreign-host owner fails closed and identifies the preserved lease recor
 
 test("a foreign-host delegated child fails closed and identifies its preserved lease record", () => {
   const { dataDir } = temporaryDirectory();
-  const childLeasePath = path.join(dataDir, ".openmausbot-server-child", LEASE_NAME);
+  const childLeasePath = path.join(dataDir, ".aster-server-child", LEASE_NAME);
   const child = {
     version: 1,
     pid: process.pid,
@@ -377,17 +377,64 @@ test("legacy data is moved before lease creation", () => {
   const root = mkdtempSync(path.join(tmpdir(), "omb-electron-legacy-"));
   roots.push(root);
   const legacyDataDir = path.join(root, ".opengrokbot");
-  const dataDir = path.join(root, ".openmausbot");
+  const dataDir = path.join(root, ".aster");
   mkdirSync(legacyDataDir);
   writeFileSync(path.join(legacyDataDir, "keep-me.txt"), "kept");
 
-  const lease = acquireDataDirLease(dataDir, { legacyDataDir });
+  const lease = acquireDataDirLease(dataDir, { legacyDataDirs: [path.join(root, ".openmausbot"), legacyDataDir] });
   try {
     assert.equal(readFileSync(path.join(dataDir, "keep-me.txt"), "utf8"), "kept");
     assert.throws(() => readFileSync(path.join(legacyDataDir, "keep-me.txt")), /ENOENT/);
   } finally {
     lease.release();
   }
+});
+
+test("an OpenMausBot-era folder moves to .aster and its old name links to it", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "omb-electron-legacy-"));
+  roots.push(root);
+  const legacyDataDir = path.join(root, ".openmausbot");
+  const dataDir = path.join(root, ".aster");
+  mkdirSync(path.join(legacyDataDir, "bots"), { recursive: true });
+  writeFileSync(path.join(legacyDataDir, "bots", "keep-me.txt"), "kept");
+
+  const lease = acquireDataDirLease(dataDir, { legacyDataDirs: [legacyDataDir, path.join(root, ".opengrokbot")] });
+  try {
+    assert.equal(readFileSync(path.join(dataDir, "bots", "keep-me.txt"), "utf8"), "kept");
+    assert.ok(lstatSync(legacyDataDir).isSymbolicLink());
+    assert.equal(realpathSync(legacyDataDir), realpathSync(dataDir));
+    // a path saved under the old name still opens
+    assert.equal(readFileSync(path.join(legacyDataDir, "bots", "keep-me.txt"), "utf8"), "kept");
+    assert.ok(existsSync(path.join(dataDir, LEASE_NAME)));
+  } finally {
+    lease.release();
+  }
+  // a second start finds .aster and moves nothing
+  acquireDataDirLease(dataDir, { legacyDataDirs: [legacyDataDir] }).release();
+  assert.ok(lstatSync(legacyDataDir).isSymbolicLink());
+});
+
+test("a dead OpenMausBot-era lease and its reaper records are swept", () => {
+  const { dataDir } = temporaryDirectory();
+  const dead = { version: 1, pid: 999_999_9, host: hostname(), token: randomUUID(), createdAt: 1 };
+  writeFileSync(path.join(dataDir, "openmausbot-server.lease"), `${JSON.stringify(dead)}\n`);
+  writeFileSync(path.join(dataDir, `openmausbot-server.lease.reap-${randomUUID()}`), "{}\n");
+  mkdirSync(path.join(dataDir, ".openmausbot-server-child"));
+
+  const lease = acquireDataDirLease(dataDir);
+  try {
+    assert.deepEqual(readdirSync(dataDir).filter((name) => name.includes("openmausbot")), []);
+  } finally {
+    lease.release();
+  }
+});
+
+test("a live OpenMausBot-era lease still excludes this instance", () => {
+  const { dataDir } = temporaryDirectory();
+  const live = { version: 1, pid: process.pid, host: hostname(), token: randomUUID(), createdAt: Date.now() };
+  writeFileSync(path.join(dataDir, "openmausbot-server.lease"), `${JSON.stringify(live)}\n`);
+  assert.throws(() => acquireDataDirLease(dataDir), /older ASTER is still using this data directory/);
+  assert.ok(existsSync(path.join(dataDir, "openmausbot-server.lease")));
 });
 
 test("process entry API remains compatible with a standalone server", () => {
@@ -460,7 +507,7 @@ test("a delegated child from an earlier boot cannot block a new parent", (t) => 
   const { dataDir } = temporaryDirectory();
   const current = recordWrittenByThisProcess(dataDir);
   if (current.boot === null) return t.skip("no boot identity on this platform");
-  const childPath = path.join(dataDir, ".openmausbot-server-child", LEASE_NAME);
+  const childPath = path.join(dataDir, ".aster-server-child", LEASE_NAME);
   mkdirSync(path.dirname(childPath));
   writeFileSync(childPath, JSON.stringify({ ...current, boot: randomUUID() }));
 
@@ -491,7 +538,7 @@ test("a delegated child this computer left under its old hostname cannot block a
   const { dataDir } = temporaryDirectory();
   const current = recordWrittenByThisProcess(dataDir);
   if (current.boot === null) return t.skip("no boot identity on this platform");
-  const childPath = path.join(dataDir, ".openmausbot-server-child", LEASE_NAME);
+  const childPath = path.join(dataDir, ".aster-server-child", LEASE_NAME);
   mkdirSync(path.dirname(childPath));
   writeFileSync(childPath, JSON.stringify({ ...current, host: renamedHost(current), pid: await exitedPid(), token: randomUUID() }));
 
@@ -519,7 +566,7 @@ test("a lease under another name from another boot still fails closed, and says 
   assert.deepEqual(JSON.parse(readFileSync(leasePath, "utf8")), planted);
   rmSync(leasePath);
 
-  const childPath = path.join(dataDir, ".openmausbot-server-child", LEASE_NAME);
+  const childPath = path.join(dataDir, ".aster-server-child", LEASE_NAME);
   mkdirSync(path.dirname(childPath));
   writeFileSync(childPath, JSON.stringify({ ...current, ...foreign }));
   assert.throws(() => acquireDataDirLease(dataDir), (error) => {

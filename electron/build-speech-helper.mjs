@@ -17,6 +17,18 @@ const resourcesDir = path.join(electronDir, "resources");
 export const speechHelperBundle = path.join(resourcesDir, "ASTER Speech.app");
 export const speechHelperBinary = path.join(speechHelperBundle, "Contents", "MacOS", "speech-helper");
 
+const UNIVERSAL = ["arm64", "x86_64"];
+
+/** Universal unless explicitly narrowed to a subset of it. */
+export function speechHelperArchs(value) {
+  if (!value?.trim()) return UNIVERSAL;
+  const archs = value.split(/[\s,]+/).filter(Boolean);
+  if (!archs.length || archs.some((arch) => !UNIVERSAL.includes(arch))) {
+    throw new Error(`ASTER_SPEECH_HELPER_ARCHS must list arm64 and/or x86_64, got ${JSON.stringify(value)}`);
+  }
+  return [...new Set(archs)];
+}
+
 export function buildSpeechHelper() {
   const contents = path.join(speechHelperBundle, "Contents");
   mkdirSync(path.join(contents, "MacOS"), { recursive: true });
@@ -26,7 +38,11 @@ export function buildSpeechHelper() {
   // which inside an Intel app is a dictation helper that cannot launch.
   // macos12 matches the app's LSMinimumSystemVersion; the Speech/AVFoundation
   // APIs used here are all older than that.
-  const slices = ["arm64", "x86_64"].map((arch) => {
+  // ASTER_SPEECH_HELPER_ARCHS=arm64 builds one slice, for a local arm64-only
+  // app on a toolchain without x86_64 Swift libraries (Command Line Tools 27
+  // ships arm64-only compatibility archives). Release builds leave it unset.
+  const archs = speechHelperArchs(process.env.ASTER_SPEECH_HELPER_ARCHS);
+  const slices = archs.map((arch) => {
     const slice = `${speechHelperBinary}-${arch}`;
     execFileSync(
       "swiftc",
@@ -40,9 +56,9 @@ export function buildSpeechHelper() {
     timeout: 60_000,
   });
   for (const slice of slices) rmSync(slice, { force: true });
-  const archs = execFileSync("lipo", ["-archs", speechHelperBinary], { timeout: 60_000 }).toString();
-  if (!archs.includes("arm64") || !archs.includes("x86_64")) {
-    throw new Error(`speech helper is not universal: ${archs.trim()}`);
+  const built = execFileSync("lipo", ["-archs", speechHelperBinary], { timeout: 60_000 }).toString();
+  if (!archs.every((arch) => built.includes(arch))) {
+    throw new Error(`speech helper is missing an architecture: built ${built.trim()}, wanted ${archs.join(" ")}`);
   }
   // Give development builds a stable identity and the same audio entitlement
   // as the release. electron-builder replaces this ad-hoc signature when it

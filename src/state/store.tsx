@@ -645,6 +645,10 @@ export interface ConfigStatus {
     /** ElevenLabs voice comes with Cloud Pro; no key is saved. */
     included?: boolean;
   };
+  /** Retell AI calls. `configured` = an API key and an agent id are saved, so
+   * the chat header phone button starts a Retell web call. The key never
+   * comes back; the agent id is a setting. */
+  retell?: { configured: boolean; keySet: boolean; agentId: string };
   /** The decision model: switches and whether a key is on file. The key
    * itself never comes back. `enabled` is the switch as it takes effect
    * (off while no key is saved). `included`: Cloud Pro's decisions, no key
@@ -731,7 +735,7 @@ export interface BrowserProfile {
 // Settings shows (a saved key's Test button used to vanish that way).
 export type ConfigStatusFrame = Pick<
   ConfigStatus,
-  "xai" | "mistral" | "anthropic" | "openaiCompat" | "fleet" | "composio" | "box" | "vps" | "rooms" | "threads" | "automaticRecovery" | "localVm" | "opencodeGo" | "tts" | "decider" | "imageGen" | "profile" | "language" | "features" | "onboarding" | "browserEngine" | "browserProfiles" | "edition" | "budgets" | "billing" | "managedPolicy" | "cloudHome"
+  "xai" | "mistral" | "anthropic" | "openaiCompat" | "fleet" | "composio" | "box" | "vps" | "rooms" | "threads" | "automaticRecovery" | "localVm" | "opencodeGo" | "tts" | "retell" | "decider" | "imageGen" | "profile" | "language" | "features" | "onboarding" | "browserEngine" | "browserProfiles" | "edition" | "budgets" | "billing" | "managedPolicy" | "cloudHome"
 >;
 
 export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
@@ -750,6 +754,7 @@ export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
     localVm: frame.localVm,
     opencodeGo: frame.opencodeGo,
     tts: frame.tts,
+    retell: frame.retell,
     decider: frame.decider,
     imageGen: frame.imageGen,
     profile: frame.profile,
@@ -845,6 +850,8 @@ export interface InstanceInfo {
   cli?: string;
   /** Driver's default binary name (e.g. "claude"). */
   cliDefault?: string;
+  /** Ollama's server address (Settings → Engines). */
+  endpoint?: string;
   /** Absolute paths of every default binary found on PATH, PATH order. */
   cliCandidates?: string[];
   /** Server-owned Claude profile; a saved directory does not prove sign-in. */
@@ -871,7 +878,8 @@ export type AppSettingsSection =
   | "people"
   | "activity"
   | "backups"
-  | "workspaces";
+  | "workspaces"
+  | "profiles";
 
 export type BotSettingsSection =
   | "overview"

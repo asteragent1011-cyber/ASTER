@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   profileInitials,
   profileLabel,
+  switchAccountItem,
   updateBusy,
   updateNoteworthy,
   updateLabel,
@@ -165,5 +166,30 @@ describe("outward links", () => {
 
   it("sends Send Feedback to the Discord community", () => {
     expect(FEEDBACK_URL).toBe("https://discord.gg/9Wb8MEpXRs");
+  });
+});
+
+describe("switchAccountItem", () => {
+  const profiles = (enabled: boolean): DesktopProfilesState => ({
+    enabled, switchable: true, activeProfileId: enabled ? "default" : null,
+    profiles: enabled ? [
+      { id: "default", name: "Rithwik", locked: false, createdAt: "1", active: true },
+      { id: "p-sam", name: "Sam", locked: true, createdAt: "2", active: false },
+    ] : [],
+  });
+
+  it("is absent outside the desktop app and while profiles are pinned off", () => {
+    expect(switchAccountItem(null, () => {})).toBeNull();
+    expect(switchAccountItem(profiles(false), () => {})).toBeNull();
+  });
+
+  it("opens the switcher and shows which profile is open", () => {
+    let opened = 0;
+    const item = switchAccountItem(profiles(true), () => opened++)!;
+    expect(item.key).toBe("switch-account");
+    expect(item.label).toBe("Switch account");
+    expect((item.trailing as { props: { children: string } }).props.children).toBe("Rithwik");
+    item.onSelect?.();
+    expect(opened).toBe(1);
   });
 });

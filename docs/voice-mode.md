@@ -28,6 +28,28 @@ microphone is not offered. Permission denials and recognition failures show as
 composer errors. `ELEVENLABS_MODEL_ID` (server-side) overrides the ElevenLabs
 model, default `eleven_flash_v2_5`.
 
+## Retell calls
+
+Added 2026-11-04. With a Retell API key and agent id saved (Settings →
+Connections → Retell calls, or `RETELL_API_KEY` / `RETELL_AGENT_ID`, which
+win), the chat-header phone button places a Retell web call instead of
+starting voice mode.
+
+1. `src/lib/retell-call.ts` asks for the microphone first (the SDK reports a
+   denial only as "Error starting call"), then `POST /api/retell/call`.
+2. `server/routes/retell.ts` calls Retell's `v3/create-web-call` with the
+   saved key and agent — the page cannot pick the agent — and answers only
+   the call's short-lived access token, transport and ICE servers.
+3. `retell-client-js-sdk` (`RetellWebClient`, loaded on the first call) joins
+   the audio directly with Retell over WebRTC; `agent_start_talking` /
+   `agent_stop_talking` drive the bar's Listening / Speaking state.
+
+The key is write-only like every credential (`retell.keySet` in
+`GET /api/config`, never the value) and is kept out of spawned engines
+(`WORKSPACE_CREDENTIAL_ENV`). The route is admin-scoped: a paired phone
+session cannot spend Retell minutes. Transcripts stay in Retell; nothing is
+written to the ASTER thread yet.
+
 The sections below are the original design record.
 
 ## Shape

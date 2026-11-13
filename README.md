@@ -195,7 +195,7 @@ Every `ASTER_*` variable falls back to its older `OMB_*` name, so existing setup
 |---|---|---|
 | `ASTER_PORT` / `OMB_PORT` | Harness server port | `8799` |
 | `ASTER_WEBHOOK_PORT` / `OMB_WEBHOOK_PORT` | Webhook-only receiver port | server port + 1 |
-| `ASTER_DATA_DIR` / `OMB_DATA_DIR` | Data directory (bots, transcripts, config) | `~/.openmausbot` |
+| `ASTER_DATA_DIR` / `OMB_DATA_DIR` | Data directory (bots, transcripts, config) | `~/.aster` |
 | `ASTER_UI_PORT` / `OMB_UI_PORT` | Vite dev server port | `5199` |
 | `DECIDER_PROVIDER` / `OMB_DECIDER_PROVIDER` | Decision model for Auto rooms: `jev`, `clef-flash`, or `off` | `jev` |
 | `OMB_JEV_API_KEY` | TypeSafe Jev key (also settable in the UI) | — |
@@ -304,8 +304,10 @@ internal identifiers keep the upstream name on purpose, because changing them wo
 installs, updates, or paired devices:
 
 - app ID `com.openmausbot.app` and URL scheme `openmausbot://`
-- the data directory `~/.openmausbot`
 - the `OMB_*` environment variables (aliased by `ASTER_*`)
+
+The data folder moved from `~/.openmausbot` to `~/.aster`; the app moves it on first launch
+and leaves `~/.openmausbot` as a link so paths saved in old chats keep working.
 - the preload bridge `window.ogb`
 - the well-known path `/.well-known/openmausbot/*`
 - the npm package name `openmausbot`, the Linux executable `openmausbot`, and the `omb` /

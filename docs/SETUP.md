@@ -26,9 +26,9 @@ Knowing the three pieces makes every step below make sense:
 In development the desktop shell does **not** start the server for you: start the server and the web
 UI first. The packaged app starts its own server.
 
-Your data (bots, transcripts, settings) lives in `~/.openmausbot` on macOS and
-`%USERPROFILE%\.openmausbot` on Windows. The folder keeps its original name so existing installs keep
-working. Development and the packaged app use the same folder unless you point one elsewhere (see
+Your data (bots, transcripts, settings) lives in `~/.aster` on macOS and
+`%USERPROFILE%\.aster` on Windows. An older `~/.openmausbot` folder is moved there on first launch and
+left behind as a link, so paths saved in old chats keep working. Development and the packaged app use the same folder unless you point one elsewhere (see
 [Environment variables](#environment-variables)).
 
 ---
@@ -329,7 +329,7 @@ the terminal you start it from. Every `ASTER_*` name also accepts its older `OMB
 |---|---|---|
 | `ASTER_PORT` | Server port. Give `pnpm dev` the same value so the UI forwards to it. | `8799` |
 | `ASTER_UI_PORT` | Port of the development web UI (`pnpm dev`) | `5199` |
-| `ASTER_DATA_DIR` | Where bots, transcripts and settings are kept | `~/.openmausbot` |
+| `ASTER_DATA_DIR` | Where bots, transcripts and settings are kept | `~/.aster` |
 | `DECIDER_PROVIDER` | Decision engine for Auto rooms: `jev`, `clef-flash` or `off` | `jev` |
 
 macOS / Linux, for one command:

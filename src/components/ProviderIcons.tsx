@@ -113,6 +113,30 @@ export function QwenMark({ size = 16, className }: IconProps) {
 }
 
 /** Official pi (pi.dev) mark — geometric "Pi" wordmark from pi.dev/logo.svg. */
+/** Ollama: a simple llama head, drawn here (not the trademark artwork). */
+export function OllamaMark({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className={cn("fill-none stroke-[var(--color-ink)]", className)} strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M8 9V4.5c0-1 .6-1.5 1.2-1.5S10.5 3.5 10.5 4.5V7.6M13.5 7.6V4.5c0-1 .6-1.5 1.3-1.5S16 3.5 16 4.5V9" />
+      <path d="M6.5 20.5v-6.3C6.5 10.9 9 8.2 12 8.2s5.5 2.7 5.5 6v6.3" />
+      <circle cx="9.8" cy="13.4" r=".6" className="fill-[var(--color-ink)]" />
+      <circle cx="14.2" cy="13.4" r=".6" className="fill-[var(--color-ink)]" />
+      <path d="M10.6 16.6c.8.6 2 .6 2.8 0" />
+    </svg>
+  );
+}
+
+/** Kiro: a small ghost, drawn here (not the trademark artwork). */
+export function KiroMark({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className={cn("fill-none stroke-[var(--color-ink)]", className)} strokeWidth={1.7} strokeLinejoin="round" aria-hidden>
+      <path d="M5.5 20.5V11a6.5 6.5 0 0 1 13 0v9.5l-2.2-1.6-2.1 1.6-2.2-1.6-2.2 1.6-2.1-1.6z" />
+      <circle cx="9.8" cy="11.2" r="1" className="fill-[var(--color-ink)] stroke-none" />
+      <circle cx="14.2" cy="11.2" r="1" className="fill-[var(--color-ink)] stroke-none" />
+    </svg>
+  );
+}
+
 export function PiMark({ size = 16, className }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 800 800" className={cn("fill-[var(--color-ink)]", className)} aria-hidden>
@@ -156,6 +180,10 @@ export function ProviderMark({ driverKind, size, className }: IconProps & { driv
       return <ComputerMark size={size} className={className} />;
     case "piAgent":
       return <PiMark size={size} className={className} />;
+    case "ollama":
+      return <OllamaMark size={size} className={className} />;
+    case "kiroAgent":
+      return <KiroMark size={size} className={className} />;
     default:
       return (
         <span className="flex size-full items-center justify-center text-[10px] font-semibold tracking-tight text-ink-secondary">

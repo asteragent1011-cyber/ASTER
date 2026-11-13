@@ -6,11 +6,12 @@
 // so this module turns only app-owned tags from the CURRENT message into the
 // structured image input each native protocol understands.
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { dirname, extname, resolve } from "node:path";
+import { dirname, extname, relative, resolve } from "node:path";
 
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { ATTACHMENTS_DIR, IMAGE_MAX_BYTES } from "./attachments.ts";
+import { dataDirAliases, DATA_DIR } from "./config.ts";
 import type { TurnImageInput } from "./contracts.ts";
 
 /** Matches the companion composer policy. Four maximum-sized images are
@@ -95,7 +96,15 @@ function imageTagCandidates(text: string): TagCandidate[] {
   return candidates;
 }
 
-function ownedImage(path: string, attachmentsDir: string): TurnImageInput | null {
+/** The attachment folder under the data folder's older names that link to
+ * it, so an image tag written before ~/.openmausbot moved still resolves.
+ * Only for the real store: injected test folders have no aliases. */
+function attachmentAliases(attachmentsDir: string): string[] {
+  if (attachmentsDir !== ATTACHMENTS_DIR) return [];
+  return dataDirAliases().map((alias) => resolve(alias, relative(DATA_DIR, ATTACHMENTS_DIR)));
+}
+
+function ownedImage(path: string, attachmentsDir: string, aliases: readonly string[] = []): TurnImageInput | null {
   if (!path || path.includes("\0")) return null;
   const name = path.split(/[\\/]/).at(-1) ?? "";
   if (!OWNED_IMAGE_NAME.test(name)) return null;
@@ -104,7 +113,8 @@ function ownedImage(path: string, attachmentsDir: string): TurnImageInput | null
   // basename match alone would let an arbitrary /tmp/<uuid>.png masquerade
   // as an app attachment, so the lexical path must point into this store too.
   const expected = resolve(attachmentsDir, name);
-  if (resolve(path) !== expected) return null;
+  const given = resolve(path);
+  if (given !== expected && !aliases.some((alias) => given === resolve(alias, name))) return null;
 
   try {
     const entry = lstatSync(expected);
@@ -142,8 +152,9 @@ export function extractTurnImages(
   const attachmentsDir = options.attachmentsDir ?? ATTACHMENTS_DIR;
   const maxCount = options.maxCount ?? TURN_IMAGE_MAX_COUNT;
   const maxBytes = options.maxBytes ?? TURN_IMAGE_MAX_BYTES;
+  const aliases = attachmentAliases(attachmentsDir);
   const admitted = imageTagCandidates(text)
-    .map((tag) => ({ tag, image: ownedImage(tag.path, attachmentsDir) }))
+    .map((tag) => ({ tag, image: ownedImage(tag.path, attachmentsDir, aliases) }))
     .filter((item): item is { tag: TagCandidate; image: TurnImageInput } => item.image !== null);
 
   if (admitted.length > maxCount) {

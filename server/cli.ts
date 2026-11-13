@@ -27,6 +27,8 @@ import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { defaultDataDir, legacyDataDirs, migrateLegacyDataDir } from "../electron/data-dir-migrate.mjs";
+import { activeProfileDataDir } from "../electron/profiles.mjs";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import qrcode from "qrcode-terminal";
@@ -116,6 +118,18 @@ export interface CliOptions {
 
 const COMMANDS = ["setup", "start", "serve", "pair", "sessions", "status", "login", "logout", "access", "service", "browser", "fleet", "help", "--help", "-h"];
 
+function defaultCliDataDir(): string {
+  const root = defaultDataDir(homedir());
+  return activeProfileDataDir(root)?.dir ?? root;
+}
+
+/** The server reads ASTER_DATA_DIR before OMB_DATA_DIR, so an inherited
+ * ASTER_DATA_DIR must not silently override the folder chosen here. */
+function setDataDirEnv(dataDir: string): void {
+  process.env.OMB_DATA_DIR = dataDir;
+  process.env.ASTER_DATA_DIR = dataDir;
+}
+
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliOptions | { error: string } {
   const implicitStart = !argv.length || (argv[0]!.startsWith("--") && argv[0] !== "--help");
   const [command = "start", ...rest] = implicitStart ? ["start", ...argv] : argv;
@@ -125,7 +139,9 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   const options: CliOptions = {
     command: command === "--help" || command === "-h" ? "help" : (command as CliOptions["command"]),
     port: Number(env.OMB_PORT || 8799),
-    dataDir: env.OMB_DATA_DIR || join(homedir(), ".openmausbot"),
+    // ASTER_DATA_DIR wins over the older OMB_DATA_DIR, as in server/config.ts;
+    // otherwise the active local profile, or the flat ~/.aster before any.
+    dataDir: env.ASTER_DATA_DIR || env.OMB_DATA_DIR || defaultCliDataDir(),
     tailscale: false,
     tunnel: false,
     client: false,
@@ -1117,7 +1133,7 @@ export async function runOnboardingCommand(
     io.error("Setup needs an interactive terminal. Run `npx openmausbot setup` in a terminal, then use `npx openmausbot serve` for unattended starts.");
     return 1;
   }
-  process.env.OMB_DATA_DIR = options.dataDir;
+  setDataDirEnv(options.dataDir);
   if (options.command !== "setup" && await (flow.running ?? isWorkspaceRunning)(options)) {
     if (options.local || options.tunnel || options.tailscale || options.publicUrl) {
       io.error("This workspace is already running. Stop it before changing local or remote access; the current connection was not changed.");
@@ -1159,7 +1175,7 @@ export async function runOnboardingCommand(
     }
     if (options.command === "setup") {
       io.log("\nAll set. Start with: openmausbot (or npx openmausbot without a global install).");
-      if (options.dataDir !== join(homedir(), ".openmausbot") || options.port !== 8799) {
+      if (options.dataDir !== defaultDataDir(homedir()) || options.port !== 8799) {
         io.log(`Use the same --data-dir (${options.dataDir}) and --port (${options.port}) options when starting.`);
       }
       return 0;
@@ -1179,7 +1195,10 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     console.error(`${options.error}\n\n${USAGE}`);
     return 2;
   }
-  process.env.OMB_DATA_DIR = options.dataDir;
+  // The default folder moves from ~/.openmausbot to ~/.aster before the
+  // server sees it as an explicit OMB_DATA_DIR (electron/data-dir-migrate.mjs).
+  if (options.dataDir === defaultDataDir(homedir())) migrateLegacyDataDir(options.dataDir, legacyDataDirs(homedir()));
+  setDataDirEnv(options.dataDir);
   switch (options.command) {
     case "setup":
     case "start":

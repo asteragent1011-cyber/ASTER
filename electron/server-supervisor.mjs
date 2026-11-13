@@ -70,6 +70,21 @@ export function createServerSupervisor({
     });
   }
 
+  /** Stop the owned child for good reasons of our own (switching profiles):
+   * no recovery restart follows, and the supervisor accepts a new child
+   * afterwards, unlike shutdown(), which retires it with the app. */
+  function stopCurrent() {
+    if (stopped) return Promise.resolve(false);
+    clearTimeout(timer);
+    timer = null;
+    attempts = 0;
+    const proc = current;
+    current = null;
+    readySince = null;
+    onUnavailable();
+    return Promise.resolve(stop(proc));
+  }
+
   function shutdown() {
     if (shutdownPromise) return shutdownPromise;
     stopped = true;
@@ -83,5 +98,5 @@ export function createServerSupervisor({
     return shutdownPromise;
   }
 
-  return { watch, ready, isCurrent, shutdown };
+  return { watch, ready, isCurrent, stopCurrent, shutdown };
 }
