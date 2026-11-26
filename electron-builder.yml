@@ -38,6 +38,11 @@ files:
   - "!electron/resources/speech-helper.swift"
   - "!electron/resources/speech-helper-Info.plist"
   - "!electron/resources/ASTER Speech.app/**"
+  # On-device dictation: the Swift package and its build output stay out of
+  # the asar; the built bundle ships through extraResources below.
+  - "!electron/dictation-helper/**"
+  - "!electron/resources/dictation-helper-Info.plist"
+  - "!electron/resources/ASTER Dictation.app/**"
   # The Teach a skill recorder is gone, but a machine that once ran
   # `pnpm build:recorder` may still hold its helper build; never ship it.
   - "!electron/resources/recorder-helper"
@@ -104,6 +109,10 @@ mac:
   extraResources:
     - from: electron/resources/ASTER Speech.app
       to: ASTER Speech.app
+    # Parakeet on-device dictation (arm64 only; an Intel Mac keeps Apple
+    # Speech — electron/dictation.mjs checks the architecture).
+    - from: electron/resources/ASTER Dictation.app
+      to: ASTER Dictation.app
     # CUA must live outside ASAR. prepare-cua stages the signed executable and
     # a self-contained JS/native SDK bundle selected for macOS arm64.
     # ${arch} resolves per built arch — each bundle carries its own natives

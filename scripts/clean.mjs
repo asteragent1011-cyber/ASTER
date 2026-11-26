@@ -8,6 +8,8 @@ const generatedPaths = [
   "release",
   "electron/resources/speech-helper",
   "electron/resources/ASTER Speech.app",
+  "electron/resources/ASTER Dictation.app",
+  "electron/dictation-helper/.build",
   "electron/resources/OpenMausBot Speech.app",
 ];
 

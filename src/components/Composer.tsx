@@ -1,6 +1,6 @@
 import { track } from "@/lib/analytics";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
-import { ArrowRight, ArrowUp, BookOpen, Clock, Code2, FileText, Lightbulb, Mic, Paperclip, Sparkles, Square, Target, Users, X } from "lucide-react";
+import { ArrowRight, ArrowUp, BookOpen, Clock, Code2, FileText, Lightbulb, Loader2, Mic, Paperclip, Sparkles, Square, Target, Users, X } from "lucide-react";
 import { useStore, visibleMessages, currentTaskBot, type Bot, type Group, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useMenuMotion } from "./MenuMotion";
@@ -53,7 +53,8 @@ import {
 import { goalCoordinatorForComposer, groupComposerHint, roomRespondersForComposer, roomRoutingOn } from "@/lib/group-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
-import { browserSpeechRecognitionAvailable, useVoiceMode, voiceMode } from "@/lib/voice-mode";
+import { browserSpeechRecognitionAvailable } from "@/lib/voice-mode";
+import { composerDictation, useComposerDictation, withDictation, type DictationErrorCode } from "@/lib/composer-dictation";
 import { ReplyQuote } from "./ReplyQuote";
 import { useThreadRefs } from "./ThreadRefs";
 import {
@@ -227,9 +228,12 @@ export function Composer({
     },
     [text, editText, editAttachments],
   );
-  const voice = useVoiceMode();
-  const recording = voice.status === "listening";
-  const speechError = voice.error ?? null;
+  // The mic types into this box (lib/composer-dictation); it never sends.
+  const dictation = useComposerDictation();
+  const ownsDictation = dictation.owner === draftId;
+  const recording = ownsDictation && dictation.status === "listening";
+  const dictationFinishing = ownsDictation && dictation.status === "finishing";
+  const speechError = ownsDictation && dictation.status === "error" ? dictationErrorText(dictation.error) : null;
   const [caret, setCaret] = useState(0);
   const [highlight, setHighlight] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null); // Esc'd this @
@@ -717,26 +721,21 @@ export function Composer({
   };
 
   const toggleMic = () => {
-    if (voice.status !== "idle" && voice.status !== "stopped" && voice.status !== "error") {
-      voiceMode.stop();
+    if (recording) {
+      composerDictation.finish();
       return;
     }
-    if (!bot || group || (!capabilities.dictation.available && !browserSpeechRecognitionAvailable())) return;
-    editText("");
-    voiceMode.start({
-      botId: bot.id,
-      threadId,
-      onTranscript: (transcript) => editText(transcript),
-      submit: (transcript) => {
-        setText("");
-        dispatch({ type: "send", botId: bot.id, text: transcript, sendId: crypto.randomUUID(), threadId });
-      },
+    if (dictationFinishing) return;
+    // Spoken words go after whatever is already in the box.
+    const base = text;
+    composerDictation.start({
+      owner: draftId,
+      onText: (spoken) => editText(withDictation(base, spoken)),
     });
+    inputRef.current?.focus();
   };
 
-  useEffect(() => () => {
-    if (bot?.id) voiceMode.stopIfOwner(bot.id, threadId);
-  }, [bot?.id, threadId]);
+  useEffect(() => () => composerDictation.cancelIfOwner(draftId), [draftId]);
 
   return (
     <div className="pointer-events-none relative px-5 pb-3">
@@ -1116,13 +1115,15 @@ export function Composer({
               }
               send();
             }
-            if (e.key === "Escape" && recording) voiceMode.stop();
+            if (e.key === "Escape" && recording) composerDictation.finish();
           }}
           // an upload in flight must not disable the box: a disabled element
           // drops keyboard focus and never gets it back, so the writer had to
           // click the input again after every pasted image (#1014). send()
           // already refuses while an attachment is pending.
           disabled={Boolean(approval) || locked}
+          // While dictating, the transcript owns the box; typing would be overwritten.
+          readOnly={recording || dictationFinishing}
           aria-busy={bot?.awaitingThreadSnapshot || undefined}
           placeholder={
             setupLocked
@@ -1168,9 +1169,12 @@ export function Composer({
             <Square size={14} className="fill-current" />
           </button>
         )}
-        {!locked && !busy && !hasContent && !group && bot && (capabilities.dictation.available || browserSpeechRecognitionAvailable()) && (
+        {!locked && (capabilities.dictation.available || browserSpeechRecognitionAvailable()) && (
           <button
+            type="button"
             onClick={toggleMic}
+            disabled={dictationFinishing}
+            aria-pressed={recording}
             aria-label={recording ? t("composer.dictation.stop") : t("composer.dictation.start")}
             className={cn(
               "flex size-8 shrink-0 items-center justify-center rounded-full",
@@ -1178,9 +1182,9 @@ export function Composer({
                 ? "animate-pulse bg-danger/20 text-danger"
                 : "text-ink-secondary hover:bg-raised hover:text-ink",
             )}
-            title={recording ? t("composer.dictation.stopHint") : t("composer.dictation.hint")}
+            title={recording ? t("composer.dictation.stopHint") : dictationFinishing ? t("composer.dictation.finishing") : t("composer.dictation.hint")}
           >
-            <Mic size={18} />
+            {dictationFinishing ? <Loader2 size={17} className="animate-spin" /> : <Mic size={18} />}
           </button>
         )}
         {(hasContent || hero) && !locked && (
@@ -1226,4 +1230,13 @@ export function Composer({
       </div>
     </div>
   );
+}
+
+function dictationErrorText(code: DictationErrorCode | undefined): string {
+  switch (code) {
+    case "permission": return t("composer.dictation.permission");
+    case "dictation-disabled": return t("composer.dictation.disabled");
+    case "unsupported": return t("composer.dictation.unavailable");
+    default: return t("composer.dictation.failed");
+  }
 }

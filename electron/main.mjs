@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { startCua, stopCua, registerCuaIpc, setCuaStateListener } from "./cua.mjs";
 import { createAndroidDeviceController } from "./android-device.mjs";
 import { finishSpeech, startSpeech, stopSpeech } from "./speech.mjs";
+import { dictationStatus, downloadParakeetModel, onDictationStatus, stopModelDownload, updateDictationSettings } from "./dictation.mjs";
 import { openBlankTerminal } from "./terminal-launch.mjs";
 import { pasteMenuItem } from "./paste-menu-item.mjs";
 import { attachUpdaterWindow, startUpdater, registerUpdaterIpc } from "./updater.mjs";
@@ -2869,6 +2870,21 @@ ipcMain.handle("speech:stop", localOnly("speech:stop", () => {
 ipcMain.handle("speech:finish", localOnly("speech:finish", () => {
   if (nativeActions.appleSpeech) finishSpeech();
 }));
+// Settings → Dictation: engine choice, transcript clean-up and the on-device
+// Parakeet model (electron/dictation.mjs). Status changes (download progress)
+// are pushed to every window.
+ipcMain.handle("dictation:status", localOnly("dictation:status", () => dictationStatus()));
+ipcMain.handle("dictation:update", localOnly("dictation:update", (_event, patch) => updateDictationSettings({
+  ...(patch?.engine === "apple" || patch?.engine === "parakeet" ? { engine: patch.engine } : {}),
+  ...(typeof patch?.cleanup === "boolean" ? { cleanup: patch.cleanup } : {}),
+})));
+ipcMain.handle("dictation:download-model", localOnly("dictation:download-model", () => downloadParakeetModel()));
+onDictationStatus((status) => {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send("dictation:status", status);
+  }
+});
+app.on("will-quit", () => stopModelDownload());
 
 // ── companion sidecar ──────────────────────────────────────────────────
 // The renderer gets these five and nothing else: it can turn the companion

@@ -93,7 +93,11 @@ class VoiceModeController {
       const offEnd = bridge.onSpeechEnd(({ code, reason }) => {
         if (this.stoppedByUser) return;
         if (code === 1 || code === 2) {
-          this.fail(reason === "speech-not-authorized" ? "Microphone or speech recognition permission was denied." : "Native speech recognition is unavailable.");
+          this.fail(reason === "speech-not-authorized" || reason === "mic-not-authorized"
+            ? "Microphone or speech recognition permission was denied."
+            : reason === "model-missing"
+              ? "The on-device speech model is missing. Download it again in Settings → General → Dictation."
+              : "Native speech recognition is unavailable.");
           return;
         }
         this.submitFinal();

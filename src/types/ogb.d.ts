@@ -26,6 +26,21 @@ const __APP_VERSION__: string;
   type DesktopComputerSharing = import("../../electron/computer-sharing.mjs").SharingState;
   type DesktopLendingActivity = import("../../electron/computer-sharing.mjs").LendingActivityEntry;
 
+  /** electron/dictation.mjs dictationStatus(). */
+  type DictationStatus = {
+    engine: "apple" | "parakeet";
+    cleanup: boolean;
+    /** The engine the next dictation will actually use. */
+    active: "apple" | "parakeet";
+    parakeet: {
+      supported: boolean;
+      reason?: "unsupported-platform" | "needs-apple-silicon" | "needs-macos-14" | "helper-missing";
+      installed: boolean;
+      downloading: boolean;
+      progress?: number;
+      error?: string;
+    };
+  };
   type DesktopCapabilities = {
     host: {
       platform: "darwin" | "linux" | "win32" | "other";
@@ -280,6 +295,13 @@ const __APP_VERSION__: string;
       speechStop(): Promise<void>;
       /** Finish capture and emit the recognizer's final transcript. */
       speechFinish?(): Promise<void>;
+      /** Settings → Dictation (electron/dictation.mjs). Absent in older shells. */
+      dictation?: {
+        status(): Promise<DictationStatus>;
+        update(patch: { engine?: "apple" | "parakeet"; cleanup?: boolean }): Promise<DictationStatus>;
+        downloadModel(): Promise<DictationStatus>;
+        onStatus(cb: (status: DictationStatus) => void): () => void;
+      };
       onSpeechTranscript(
         cb: (line: { partial?: boolean; text?: string; error?: string }) => void,
       ): () => void;
