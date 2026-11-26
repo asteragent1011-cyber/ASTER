@@ -459,6 +459,20 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (!ok) return { text: String(body.error ?? "Could not attach that file."), isError: true };
     return { text: `Attached ${String(body.name ?? "the file")} (${Number(body.bytes ?? 0)} bytes). It now appears in the chat with a preview.` };
   }
+  if (name === "render_ui") {
+    const { ok, body } = await apiResponse("/api/internal/render-ui", {
+      method: "POST",
+      body: JSON.stringify({ messages: args.messages }),
+    });
+    if (!ok) return { text: String(body.error ?? "The interactive card could not be shown."), isError: true };
+    const ids = (list: unknown) => Array.isArray(list) ? list.map((entry) => String((entry as Json).surfaceId)).join(", ") : "";
+    const created = ids(body.created);
+    const updated = ids(body.updated);
+    return {
+      text: [created && `Rendered ${created}.`, updated && `Updated ${updated}.`].filter(Boolean).join(" ") +
+        " The card is visible in the chat now; do not repeat its contents. When the person submits it, their values arrive as a new user message.",
+    };
+  }
   if (name === "create_options_card") {
     if (BOT_ID !== WATCHER_OPTIONS_CARD_BOT_ID) {
       return { text: "create_options_card is not enabled for this bot.", isError: true };

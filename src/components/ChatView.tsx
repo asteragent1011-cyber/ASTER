@@ -93,6 +93,8 @@ import { ActivityRun } from "./ActivityRun";
 import { TurnNarrationRun } from "./TurnNarrationRun";
 import { webhookMessageView } from "@/lib/webhook-message";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
+import { A2uiCard } from "./a2ui/A2uiCard";
+import { splitA2uiActionText } from "../../shared/a2ui/action";
 import { BOTTOM_FOLLOW_THRESHOLD, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
 import { useComposerDockPad } from "@/lib/composer-dock";
 import {
@@ -348,7 +350,10 @@ function Bubble({
   const [viewRaw, setViewRaw] = useState(false);
   const speech = useSpeech();
   const speaking = speech.messageId === message.id && speech.status !== "idle";
-  const text = peer ? peer.body : (message.text ?? "");
+  // A submitted interactive card travels as a user line with the protocol
+  // action attached; the person reads only its sentence.
+  const cardAction = message.role === "user" && !peer ? splitA2uiActionText(message.text ?? "") : null;
+  const text = peer ? peer.body : cardAction ? cardAction.visible : (message.text ?? "");
   const attached = useMemo(() => splitMessageAttachments(message.attachments), [message.attachments]);
   const generatedPaths = attached.images;
   const linkedFiles = useMemo(
@@ -479,6 +484,9 @@ function Bubble({
                 >
                   <ThreadRefText text={visibleText} peers={mentionPeers} />
                 </div>
+              )}
+              {cardAction?.action && (
+                <div className="mt-1 text-[11px] text-ink-tertiary">{t("a2ui.fromCard")}</div>
               )}
               {message.steered && (
                 <div className="mt-1 text-[11px] text-ink-tertiary" title={t("chat.sentMidTurnHint")}>
@@ -801,6 +809,12 @@ const MessagesList = memo(function MessagesList({
                 </MessageBoundary>
               );
             }
+            case "a2ui":
+              return m.a2ui ? (
+                <MessageBoundary fallbackText={t("a2ui.cardFailed")}>
+                  <A2uiCard message={m} threadId={bot.threadId} />
+                </MessageBoundary>
+              ) : null;
             case "routine.run": {
               const executionThreadId = m.routineRun?.executionThreadId;
               const canOpen = executionThreadId && state.bots.some((candidate) =>

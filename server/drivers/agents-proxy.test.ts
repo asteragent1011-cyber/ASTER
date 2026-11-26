@@ -623,6 +623,7 @@ describe("agents-proxy MCP surface", () => {
       "start_thread",
       "vm_exec",
       "attach_file",
+      "render_ui",
       "post_to_room",
       "create_bot",
       "list_team_setup",

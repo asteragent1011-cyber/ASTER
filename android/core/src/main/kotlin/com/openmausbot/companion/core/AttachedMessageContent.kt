@@ -18,7 +18,9 @@ data class AttachedMessageContent(
 ) {
     companion object {
         /** Split only exact standalone tags; inline examples remain ordinary prose. */
-        fun parse(source: String): AttachedMessageContent {
+        fun parse(source: String): AttachedMessageContent = parseVisible(A2uiActionText.visible(source))
+
+        private fun parseVisible(source: String): AttachedMessageContent {
             val attachments = mutableListOf<DisplayedMessageAttachment>()
             val visible = StringBuilder()
             var fence: Fence? = null

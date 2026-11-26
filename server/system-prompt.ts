@@ -167,6 +167,20 @@ export const WEBHOOK_PROMPT =
 export const PROFILE_PROMPT =
   " If the user asks you to change who you are — your name, title, description, or standing instructions (SOUL.md) — or to set yourself up, use propose_profile. ASTER has native bot-creation and team-setup tools for Chiefs: use your authorized tools rather than computer control to click through this app. Other bots should ask a reachable Chief through the peer tools; if none is reachable, explain the team-access blocker instead of clicking around it or claiming bots cannot be created programmatically." + PROPOSAL_RESULT_PROMPT;
 
+/** Interactive cards (A2UI v1.0, Basic Catalog). Every engine can draw one
+ * with a fenced ```a2ui block; a turn with the agents tools also has
+ * render_ui, which validates and reports errors back within the turn. The
+ * component list is the catalog's, kept to one line each so the paragraph
+ * stays small on every turn. */
+export function a2uiPrompt(renderTool: boolean): string {
+  return " Interactive cards: when a reply is better as UI than prose — a check-in or log form, a choice between options, a confirmation, a workout or habit summary — draw an A2UI v1.0 surface instead of asking the person to type." +
+    (renderTool
+      ? " Call render_ui with the messages (preferred: errors come back so you can fix them), or write them as JSON in a fenced ```a2ui block."
+      : " Write the messages as a JSON array in a fenced ```a2ui block in your reply.") +
+    ' Shape: [{"version":"1.0","createSurface":{"surfaceId":"<new unique id>","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json","components":[…],"dataModel":{…}}}]. Components are flat objects {"id","component",…props}; one has id "root"; children are referenced by id. Catalog (only these): Text{text,variant:caption|body} Image{url} Icon{name} Row/Column{children,justify,align} List{children,direction} Card{child} Tabs{tabs:[{title,child}]} Modal{trigger,content} Divider{axis} Button{child,action,variant:default|primary|borderless} TextField{label,value,placeholder,variant:shortText|longText|number|obscured} CheckBox{label,value} ChoicePicker{label,options:[{label,value}],value,variant:mutuallyExclusive|multipleSelection,displayStyle:checkbox|chips} Slider{label,min,max,value,steps} DateTimeInput{label,value,enableDate,enableTime}.' +
+    ' Inputs bind two-way with {"@path":"/form/x"}; children can be a template {"componentId","path"}. Text may use {"@call":"formatString","args":{"value":"Hi ${/name}"}}. Validation: "@checks":[{"condition":{"@call":"required","args":{"value":{"@path":"/form/x"}}},"message":"…"}] (also regex, length, numeric, email). A Button submits with "action":{"event":{"name":"submit","context":{"mood":{"@path":"/form/mood"}}}}; the person\'s submission comes back to you as a user message holding an ```a2ui-action JSON block with the action and the full dataModel — continue from those values. Update a shown card with updateDataModel {"surfaceId","path","value"} or updateComponents; never reuse a surfaceId for a new card. Keep the surrounding text short and do not repeat the card\'s contents in prose.';
+}
+
 export function mentionPrompt(tagged: ReadonlyArray<{ id: string; name: string }>): string {
   if (!tagged.length) return "";
   return ` The user tagged ${tagged

@@ -28,6 +28,7 @@ import type { RuntimeEvent } from "./runtime-events.ts";
 import type { Notification } from "./notification.ts";
 import type { Routine, RoutineRun } from "./routines.ts";
 import type { WebhookAttempt, WebhookTrigger } from "./webhooks.ts";
+import type { A2uiSurface } from "./a2ui/surface.ts";
 
 /** Reasoning-effort levels, ascending. A union of everything any engine
  * accepts; each driver declares the subset its CLI will take. Lives here
@@ -373,8 +374,15 @@ export interface WireMessage {
   roomRequest?: { id: string; phase: "request" | "result" };
   id: string;
   role: "bot" | "user";
-  kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "routine.run" | "goal.run" | "digest" | "compaction";
+  kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "routine.run" | "goal.run" | "digest" | "compaction" | "a2ui";
   text?: string;
+  /** kind "a2ui": one A2UI v1.0 surface (Basic Catalog) a bot drew with
+   * render_ui or an ```a2ui block, folded from its createSurface /
+   * updateComponents / updateDataModel / deleteSurface messages and validated
+   * by server/a2ui/validator.ts. `resolvedAction` is set once the person
+   * submits it; the card is read-only from then on. Incremental updates
+   * arrive as ordinary `message.patch` frames. */
+  a2ui?: A2uiSurface;
   digest?: TurnDigest;
   compaction?: {
     summary: string;
