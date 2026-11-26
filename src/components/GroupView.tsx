@@ -59,6 +59,8 @@ import { useComposerDockPad } from "@/lib/composer-dock";
 import { awaitedMemberId, showWorkingDots } from "@/lib/turn-tail";
 import { liveActivityLabel } from "@/lib/live-activity";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
+import { A2uiCard } from "./a2ui/A2uiCard";
+import { splitA2uiActionText } from "../../shared/a2ui/action";
 import {
   TRANSCRIPT_WINDOW_SIZE,
   expandWindowStart,
@@ -235,7 +237,8 @@ export const Transcript = memo(function Transcript({
         }
         const m = item.message;
         const user = m.role === "user";
-        const attachments = user && m.text ? splitTranscriptAttachments(m.text) : null;
+        const cardAction = user && m.text ? splitA2uiActionText(m.text) : null;
+        const attachments = user && m.text ? splitTranscriptAttachments(cardAction?.visible ?? m.text) : null;
         const newCluster = !prev || prev.role !== m.role || prev.from?.botId !== m.from?.botId || Boolean(prev.comm) || newDay;
         const routineOwner = m.kind === "routine.run" ? memberOf(m.from?.botId) : undefined;
         const routineExecutionThreadId = m.routineRun?.executionThreadId;
@@ -267,6 +270,10 @@ export const Transcript = memo(function Transcript({
             // there until its 15-minute timeout answered for you
             <div className="flex justify-start">
               <OptionCard botId={m.from.botId} threadId={group.threadId} groupId={group.id} message={m} />
+            </div>
+          ) : m.kind === "a2ui" && m.a2ui ? (
+            <div className="flex w-full justify-start">
+              <A2uiCard message={m} threadId={group.threadId} />
             </div>
           ) : m.kind === "goal.run" ? (
             <div className="flex justify-start">
@@ -335,7 +342,8 @@ export const Transcript = memo(function Transcript({
                   {user ? (
                     <>
                       {attachments && <AttachmentGallery images={attachments.images} files={attachments.files} message={{ threadId: group.threadId, messageId: m.id }} eager={m.id === newestMessageId || m.id === newestUserMessageId} className={!attachments.display ? "mb-0" : undefined} />}
-                      <ThreadRefText text={attachments?.display ?? m.text ?? ""} peers={members} everyone={!group.dm} />
+                      <ThreadRefText text={attachments?.display ?? cardAction?.visible ?? m.text ?? ""} peers={members} everyone={!group.dm} />
+                      {cardAction?.action && <div className="mt-1 text-[11px] text-ink-secondary">{t("a2ui.fromCard")}</div>}
                       {m.via === "api" && (
                         <div className="mt-1 text-[11px] text-ink-secondary">Sent through the API, not typed here</div>
                       )}

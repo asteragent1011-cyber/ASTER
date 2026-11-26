@@ -3117,5 +3117,12 @@
   "computer.phase.showSleepingBoat": "Auto found a sleeping cloud computer. It was not woken or changed.",
   "computer.phase.showPendingBoat": "Auto found an existing cloud computer that is not ready. It was not changed.",
   "computer.badge.autoBoat": "cloud boat · Auto · read-only",
-  "computer.addBoatKey": "Add a Boat API key to give this bot a cloud computer — it spins up right here."
+  "computer.addBoatKey": "Add a Boat API key to give this bot a cloud computer — it spins up right here.",
+  "a2ui.close": "Close",
+  "a2ui.filter": "Filter options",
+  "a2ui.withdrawn": "This interactive card was withdrawn.",
+  "a2ui.submitted": "Submitted · {time}",
+  "a2ui.sending": "Sending…",
+  "a2ui.fromCard": "Sent from an interactive card",
+  "a2ui.cardFailed": "This interactive card could not be displayed."
 }

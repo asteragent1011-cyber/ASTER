@@ -35,6 +35,10 @@ public struct AttachedMessageContent: Hashable, Sendable {
     /// Splits only the exact, standalone tags ASTER writes. An inline
     /// example in somebody's prose stays prose instead of disappearing.
     public static func parse(_ source: String) -> AttachedMessageContent {
+        parseVisible(A2uiActionText.visible(source))
+    }
+
+    private static func parseVisible(_ source: String) -> AttachedMessageContent {
         var attachments: [DisplayedMessageAttachment] = []
         var visible = ""
         var fence: Fence?

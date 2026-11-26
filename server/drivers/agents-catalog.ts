@@ -400,6 +400,25 @@ const toolDefinitions = (externalRuntime: boolean) => [
     },
   },
   {
+    name: "render_ui",
+    description:
+      "Show the person an interactive card in this conversation: an A2UI v1.0 surface from the Basic Catalog (form, check-in, option picker, confirmation, summary). Pass the A2UI messages: createSurface with a new surfaceId, components and dataModel; later updateDataModel, updateComponents or deleteSurface for that surfaceId. Returns the rendered surface ids, or A2UI validation errors (code, path, message): fix them and call again. The person's submission arrives as a user message with an a2ui-action block holding the action and data model.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        messages: {
+          type: "array",
+          minItems: 1,
+          maxItems: 20,
+          description: "A2UI v1.0 server-to-client messages, each {\"version\":\"1.0\", <one of createSurface|updateComponents|updateDataModel|deleteSurface>}.",
+          items: { type: "object", additionalProperties: true },
+        },
+      },
+      required: ["messages"],
+    },
+  },
+  {
     name: "post_to_room",
     description:
       "Put one message into a shared room you belong to, for example when the user asks you to tell the team something. Get group_id from list_rooms. This posts and returns: no room member's turn starts, nobody replies, and nothing comes back except confirmation — so never use it to ask a question or hand out work (use ask_bot or delegate_bot for those). Post once, say it in full, and tell the user what you posted. Set attach_voice_note true to attach this turn's voice note. If a post is refused, do not retry it: say what you wanted to post in your reply instead.",

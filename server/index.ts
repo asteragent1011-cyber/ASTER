@@ -396,6 +396,7 @@ import { expandSetupTurnText, setupModeActive, setupSystemPrompt } from "./setup
 import type { SkillRequestCardData } from "../shared/skill-request.ts";
 import { checkSoulDrift, readSoulDrift, soulFile, writeSoulMirror } from "./bot-folder.ts";
 import {
+  a2uiPrompt,
   buildSystemPrompt,
   userProfileSystemPrompt,
   cloudHomePrompt,
@@ -448,6 +449,12 @@ import { createScreenFrameSource, type ScreenCapture } from "./screen-frame-sour
 import { screenFrameHash, screenSurfaceForTool, screenTouchingTool, settledFrameIsNews } from "./screen-frame-gate.ts";
 import { asSchedule, RoutineRequestService } from "./routine-requests.ts";
 import { createOptionsCard } from "./options-card.ts";
+import { extractA2uiFences, restoreA2uiFence } from "./a2ui/fence.ts";
+import { A2uiStreamFilter } from "./a2ui/stream-filter.ts";
+import { checkA2ui, renderA2ui } from "./a2ui/surfaces.ts";
+import { a2uiErrorReport } from "./a2ui/validator.ts";
+import { parseA2uiActionRequest, resolveA2uiAction } from "./a2ui/action.ts";
+import { a2uiFallbackText, a2uiSurfaceSummary } from "../shared/a2ui/surface.ts";
 import { buildBotOverview, type BotOverview, connectedAppsFacts } from "./bot-overview.ts";
 import { ProfileRequestService } from "./profile-requests.ts";
 import { ModelRequestService } from "./model-requests.ts";
@@ -3657,6 +3664,7 @@ function previewSystemPrompt(bot: BotRecord) {
     { id: "browser", label: "Browser", text: previewPlan.browser ? BUILT_IN_BROWSER_SYSTEM_PROMPT : "" },
     { id: "coordination", label: "Team", text: agentsMounted && coordination ? ` ${coordination}` : "" },
     { id: "credential", label: "Credentials", text: agentsMounted ? CREDENTIAL_PROMPT : "" },
+    { id: "a2ui", label: "Interactive cards", text: a2uiPrompt(agentsMounted) },
     { id: "routine", label: "Routines", text: agentsMounted ? ROUTINE_PROMPT : "" },
     { id: "profile", label: "Profile changes", text: agentsMounted ? PROFILE_PROMPT : "" },
     { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) },
@@ -5918,6 +5926,8 @@ const turnCheckpoints = new Map<string, { cwd: string; hash: string }>();
 // a digest can only count activity it can attribute — so an unstamped tool
 // row is attributed to the thread's live turn instead of to nothing.
 const liveTurnByThread = new Map<string, string>();
+/** Per-thread filters that keep ```a2ui fences out of live text frames. */
+const a2uiStreamFilters = new Map<string, A2uiStreamFilter>();
 
 function clearTurnDigestState(threadId: string): void {
   turnStartedAt.delete(threadId);
@@ -7003,7 +7013,19 @@ bus.subscribe((event: RuntimeEvent) => {
     // Exact executable input is internal matching metadata, not inspector UI.
     // The event bus's persistence redactor does not scrub its live event.
     const publicEvent = event.type === "request.opened" ? { ...event, command: undefined } : event;
-    broadcast({ kind: "runtime", event: publicEvent });
+    // Live text never shows a card's raw ```a2ui JSON: the finished item
+    // becomes the card (see the assistant_text fold below).
+    if (publicEvent.type === "content.delta" && publicEvent.streamKind === "assistant_text") {
+      let filter = a2uiStreamFilters.get(event.threadId);
+      if (!filter) a2uiStreamFilters.set(event.threadId, filter = new A2uiStreamFilter());
+      const delta = filter.push(publicEvent.delta);
+      if (delta) broadcast({ kind: "runtime", event: { ...publicEvent, delta } });
+    } else {
+      if ((event.type === "item.completed" && event.itemType === "assistant_text") || event.type.startsWith("turn.")) {
+        a2uiStreamFilters.delete(event.threadId);
+      }
+      broadcast({ kind: "runtime", event: publicEvent });
+    }
   }
   const routineRun = privateImageEvent ? null : (routines?.handleRuntimeEvent(event) ?? null);
   const ownerBot = store.botByThread(event.threadId);
@@ -7048,9 +7070,41 @@ bus.subscribe((event: RuntimeEvent) => {
       break;
     case "item.completed":
       if (event.itemType === "assistant_text") {
-        const text = event.text;
+        // ```a2ui blocks are interactive cards, not prose: each valid one
+        // becomes its own surface message after the text; one that fails
+        // validation stays in the reply as plain JSON with a failed chip, so
+        // nothing the bot wrote is silently lost.
+        const fenced = extractA2uiFences(event.text);
+        let text = fenced.text;
+        const surfaceFailures: string[] = [];
+        const surfaceBlocks: string[] = [];
+        for (const block of fenced.blocks) {
+          const validation = checkA2ui(store, event.threadId, block, { renameTakenIds: true });
+          if (validation.ok) surfaceBlocks.push(block);
+          else {
+            text = restoreA2uiFence(text, block);
+            surfaceFailures.push(validation.errors[0]?.message ?? "invalid surface");
+          }
+        }
         const engine = replyEngine(event.threadId);
-        pushMessage({ role: "bot", kind: "text", text, turnId: event.turnId, ...(engine ? { engine } : {}) });
+        if (text.trim() || !fenced.blocks.length) {
+          pushMessage({ role: "bot", kind: "text", text, turnId: event.turnId, ...(engine ? { engine } : {}) });
+        }
+        for (const block of surfaceBlocks) {
+          renderA2ui({
+            messagesFor: (threadId) => store.messagesFor(threadId),
+            appendMessage: (_threadId, message) => pushMessage({ ...message, turnId: event.turnId }),
+            patchMessage: (threadId, messageId, patch) => store.patchMessage(threadId, messageId, patch),
+          }, event.threadId, block, { renameTakenIds: true });
+        }
+        for (const failure of surfaceFailures) {
+          pushMessage({
+            role: "bot",
+            kind: "activity",
+            tool: { name: `Interactive card not shown — ${failure}`.slice(0, 200), ok: false },
+            turnId: event.turnId,
+          });
+        }
         // kept so "finished" can say what it finished with, rather than
         // just that something ended
         lastReply.set(event.threadId, text);
@@ -9778,6 +9832,7 @@ async function startTurn(
         { id: "assignment", label: "Teammate task", text: coordinationNode ? `\n${coordinationSystemInstructions()}` : "" },
         { id: "outstanding", label: "Outstanding teammate work", text: outstandingAssignmentsPrompt(threadId) },
         { id: "credential", label: "Credentials", text: credentialPrompt },
+        { id: "a2ui", label: "Interactive cards", text: a2uiPrompt(Boolean(integrations.agents)) },
         { id: "recall", label: "Recall", text: recallPrompt },
         { id: "routine", label: "Routines", text: routinePrompt },
         { id: "routine-execution", label: "Routine execution", text: opts?.automationSource === "schedule" || opts?.automationSource === "manual" ? ROUTINE_EXECUTION_PROMPT : "" },
@@ -11887,6 +11942,7 @@ async function runGroupMemberTurn(
     `Reply as yourself, briefly and conversationally. To bring a teammate in, mention them like @Name — they'll see the conversation and respond.`,
     outsideRoom.length > 0 && orchestration && !orchestration.roomHandoffId && roomPeerRosterSystemPrompt(outsideRoom),
     integrations.agents && (CREDENTIAL_PROMPT + (orchestration && !orchestration.roomHandoffId ? THREADS_PROMPT : "")).trim(),
+    a2uiPrompt(Boolean(integrations.agents)).trim(),
     integrations.agents && (!orchestration || orchestration.roomHandoffId) && "For actual ASTER teamwork, discover IDs with list_room_targets and use coordinate_bots for advice or work in this or another room. Do not substitute native coding helpers for these named bots. Consult only when needed to make a decision; no discussion step is mandatory. Give concrete responsibilities, exact accessible paths and acceptance checks. End your turn after assigning; busy teammates queue and results automatically resume you. When they return, finish the requested verification and give the user one final answer. Native helper names are not evidence that an ASTER teammate participated. Plain @mentions are only for conversational replies in this room.",
     integrations.agents && ROUTINE_PROMPT.trim(),
     integrations.agents && PROFILE_PROMPT.trim(),
@@ -15356,6 +15412,23 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           ? json(res, 201, { messageId: result.messageId })
           : json(res, result.status, { error: result.error });
       }
+      // render_ui: an A2UI v1.0 surface drawn into the turn's own
+      // conversation. Refused payloads come back as protocol errors the model
+      // reads in the same turn (server/a2ui/validator.ts).
+      if (method === "POST" && path === "/api/internal/render-ui") {
+        const threadId = internalCapability.threadId;
+        const source = connectorThread(internalSender.id, threadId);
+        if (!source) return json(res, 403, { error: "source conversation does not belong to sender" });
+        const body = await readInternalBody();
+        requireActiveInternalCapability();
+        const result = renderA2ui(store, threadId, body && typeof body === "object" && "messages" in body ? body.messages : body, {
+          ...(source.group ? { from: { botId: internalSender.id, name: internalSender.name, color: internalSender.color } } : {}),
+          ...(liveTurnByThread.get(threadId) ? { turnId: liveTurnByThread.get(threadId) } : {}),
+        });
+        return result.ok
+          ? json(res, 200, { ok: true, created: result.created, updated: result.updated })
+          : json(res, 422, { error: a2uiErrorReport(result.errors), errors: result.errors });
+      }
       // Notes written from a room fewer people can see than this bot would
       // carry that room's words to everyone who can see the bot.
       if ((path === "/api/internal/memory" || path === "/api/internal/memory/log") && method === "POST") {
@@ -18347,6 +18420,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         else if (msg.kind === "options" && msg.card) {
           lines.push(`> ${msg.card.title}${msg.card.answered ? ` — answered: ${msg.card.answered}` : ""}`, "");
         }
+        else if (msg.kind === "a2ui" && msg.a2ui && !msg.a2ui.deleted) {
+          const submitted = msg.a2ui.resolvedAction ? ` — submitted: ${msg.a2ui.resolvedAction.actionName}` : "";
+          lines.push(`> [interactive card] ${a2uiSurfaceSummary(msg.a2ui)}${submitted}`, "");
+        }
       }
       res.writeHead(200, {
         "content-type": "text/markdown; charset=utf-8",
@@ -21062,6 +21139,57 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // Answer by THREAD, so a request raised inside a room can be answered
     // too: a member's turn runs on the room's thread, and the bot that
     // owns the pending request is the one currently speaking there.
+    // A person submitted an A2UI card (a Button with an `event` action). The
+    // submission is recorded on the card (read-only from then on, broadcast
+    // as a message.patch) and goes back to the bot as one user line carrying
+    // the protocol's action message: a direct turn or queued follow-up in a
+    // bot's own conversation, or a room turn addressed to the card's author.
+    m = path.match(/^\/api\/threads\/([\w-]+)\/a2ui-action$/);
+    if (m && method === "POST") {
+      const threadId = m[1]!;
+      const parsed = parseA2uiActionRequest(await readBody(req));
+      if (!parsed.ok) return json(res, 400, { error: parsed.error });
+      const group = store.groupByThread(threadId);
+      const owner = group ? undefined : store.botByThread(threadId);
+      if (!group && !owner) return json(res, 404, { error: "no such conversation" });
+      if (owner && !store.taskByThread(owner.id, threadId)) return json(res, 404, { error: "no such conversation" });
+      const notYours = cloudGuestSendRefusal(auth, threadId);
+      if (notYours) return json(res, 403, { error: notYours });
+      try {
+        assertWithinBudget(cfg, DATA_DIR);
+      } catch (error) {
+        return json(res, 409, { error: error instanceof Error ? error.message : String(error), code: "spend_cap" });
+      }
+      const card = store.messagesFor(threadId).find((candidate) => candidate.id === parsed.value.messageId);
+      const author = group && card?.from ? store.bot(card.from.botId) : undefined;
+      const mention = author && group?.memberIds.includes(author.id) && !author.hidden ? author.name : undefined;
+      const resolution = resolveA2uiAction(card, parsed.value, { now: Date.now(), mention });
+      if (!resolution.ok) return json(res, resolution.status, { error: resolution.error });
+      const open = card!.a2ui!;
+      // Recorded before anything awaits, so a second click is refused above.
+      const submitted = { ...open, dataModel: parsed.value.dataModel, resolvedAction: resolution.resolved };
+      store.patchMessage(threadId, card!.id, { a2ui: submitted, text: a2uiFallbackText(submitted) });
+      const sender = messageSender(auth);
+      const trigger = usageTriggerFor(auth);
+      try {
+        if (group) {
+          const current = store.group(group.id);
+          if (!current) throw Object.assign(new Error("no such room"), { status: 404 });
+          if (admit("room", {}, { roomWorking: groupIsWorking(current) }).action === "queue") {
+            const queued = queueChannelMessage(current.id, threadId, resolution.text, { sender, trigger });
+            return json(res, 202, { ok: true, queued: true, queueId: queued.id, threadId });
+          }
+          const message = startGroupTurn(current.id, resolution.text, undefined, undefined, "chat", undefined, { threadId, sender, trigger });
+          return json(res, 202, { ok: true, threadId, message });
+        }
+        const receipt = await startOrQueueDirectMessage(owner!.id, threadId, resolution.text, undefined, undefined, sender, trigger);
+        return json(res, 202, receipt);
+      } catch (error) {
+        // Nothing reached the bot: reopen the card so the person can retry.
+        store.patchMessage(threadId, card!.id, { a2ui: open, text: a2uiFallbackText(open) });
+        throw error;
+      }
+    }
     m = path.match(/^\/api\/threads\/([\w-]+)\/respond$/);
     if (m && method === "POST") {
       const threadId = m[1];
