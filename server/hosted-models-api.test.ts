@@ -1,6 +1,6 @@
 // Real HTTP runtime, owned temporary home, fake native engines, no provider calls.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,6 +9,11 @@ import { launchVerificationServer, runControlOmb, verificationServerEnvironment,
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+// These tests drive the optional enterprise workspace-access adapter
+// (enterprise/server/workspace-access.ts). It is not part of this
+// repository, so they run only where that layer is present.
+const ENTERPRISE_ADAPTER = join(ROOT, "enterprise/server/workspace-access.ts");
+const describeWithAdapter = existsSync(ENTERPRISE_ADAPTER) ? describe : describe.skip;
 const TOKEN = `omb_workspace_${"s".repeat(43)}`;
 const ORIGINAL_TEXT = "Preserve this synthetic conversation through model changes.";
 const INITIAL = {
@@ -113,10 +118,11 @@ async function expectCatalog(grants: Grants) {
 }
 
 beforeAll(async () => {
+  if (!existsSync(ENTERPRISE_ADAPTER)) return;
   layer = mkdtempSync(join(tmpdir(), "omb-hosted-model-layer-"));
   mkdirSync(join(layer, "server"));
   writeFileSync(join(layer, "server/index.ts"), `
-    import { createWorkspaceAccess as create } from ${JSON.stringify(pathToFileURL(join(ROOT, "enterprise/server/workspace-access.ts")).href)};
+    import { createWorkspaceAccess as create } from ${JSON.stringify(pathToFileURL(ENTERPRISE_ADAPTER).href)};
     export function register() { return { customer: "Hosted models fixture", features: ["admin"], expiresAt: null }; }
     export function createWorkspaceAccess(options) {
       return create({ ...options, fetchImpl: async () => { throw new Error("The model fixture must not contact a portal"); } });
@@ -176,6 +182,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  if (!existsSync(ENTERPRISE_ADAPTER)) return;
   await waitForExit(child, { signal: "SIGTERM" });
   if (fixture) {
     const evidencePath = `${fixture.info.logPath}.hosted-models.json`;
@@ -186,7 +193,7 @@ afterAll(async () => {
   if (layer) await removeTempDir(layer);
 });
 
-describe("hosted model policy in the full runtime", () => {
+describeWithAdapter("hosted model policy in the full runtime", () => {
   it("advertises only assignments and reconciles saved choices without changing conversation history", async () => {
     await expectCatalog(INITIAL);
     const health = await api("GET", "/api/health/hosted");

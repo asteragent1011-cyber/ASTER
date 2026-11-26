@@ -1,7 +1,7 @@
 // Owned full server, disposable data, dynamically loaded enterprise hook.
 // The HTTPS backchannel is injected, never redirected to a real portal.
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { request, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +12,11 @@ import { SessionRegistry } from "./sessions.ts";
 import { HOSTED_CONTRACT_HEADER, HOSTED_CONTRACT_METADATA } from "./hosted-contract.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+// These tests drive the optional enterprise workspace-access adapter
+// (enterprise/server/workspace-access.ts). It is not part of this
+// repository, so they run only where that layer is present.
+const ENTERPRISE_ADAPTER = join(ROOT, "enterprise/server/workspace-access.ts");
+const describeWithAdapter = existsSync(ENTERPRISE_ADAPTER) ? describe : describe.skip;
 const PORT = 35000 + Math.floor(Math.random() * 5000);
 const HOST = "acme.example.test";
 const EMAIL = "member@example.test";
@@ -90,6 +95,7 @@ async function restart(env: NodeJS.ProcessEnv = {}) {
 }
 
 beforeAll(async () => {
+  if (!existsSync(ENTERPRISE_ADAPTER)) return;
   home = mkdtempSync(join(tmpdir(), "omb-hosted-server-"));
   stateFile = join(home, "portal-fixture.json"); state();
   const data = join(home, ".openmausbot");
@@ -102,7 +108,7 @@ beforeAll(async () => {
   writeFileSync(join(data, "config.json"), JSON.stringify({ signIn: { admins: [EMAIL] }, instances: INSTANCES }));
   writeFileSync(join(layer, "server", "index.ts"), `
     import { readFileSync } from 'node:fs';
-    import { createWorkspaceAccess as create } from ${JSON.stringify(pathToFileURL(join(ROOT, "enterprise/server/workspace-access.ts")).href)};
+    import { createWorkspaceAccess as create } from ${JSON.stringify(pathToFileURL(ENTERPRISE_ADAPTER).href)};
     export function register() {
       const { license } = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
       if (license.invalid) throw new Error('invalid fixture license');
@@ -140,6 +146,7 @@ beforeAll(async () => {
   throw new Error(`Owned hosted fixture failed to start:\n${log}`);
 }, 30_000);
 afterAll(async () => {
+  if (!existsSync(ENTERPRISE_ADAPTER)) return;
   await waitForExit(child, { signal: "SIGTERM" });
   const evidenceDir = join(tmpdir(), "openmausbot-verification-evidence");
   mkdirSync(evidenceDir, { recursive: true });
@@ -150,7 +157,7 @@ afterAll(async () => {
   await removeTempDir(home);
 });
 
-describe("hosted bridge in the full server", () => {
+describeWithAdapter("hosted bridge in the full server", () => {
   it("loads the optional hook before listening, redirects hosted navigation, and disables legacy sign-in", async () => {
     expect(log).toContain("enterprise edition for Fixture");
     expect((await call("/")).location).toBe("/api/auth/hosted/start");

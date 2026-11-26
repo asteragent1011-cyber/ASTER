@@ -18,7 +18,7 @@
 // drivers/ nested; import.meta.url still resolves to the same location, so
 // that lookup is unaffected.
 import { build } from "esbuild";
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -140,13 +140,15 @@ await build({
   logLevel: "info",
 });
 
-// The enterprise layer (enterprise/LICENSE; delete the folder for pure OSS).
+// An optional enterprise layer (absent in ASTER, which is the OSS edition).
 // A package or image has no TypeScript runtime, so ship it bundled to
 // dist-server/enterprise/server/index.js, where server/enterprise.ts finds it
 // inside the server root: the Docker image and the packaged desktop carry
 // dist-server/ alone. The npm package also copies it to
 // <package>/enterprise/server/index.js, beside the server. Its own license
 // travels with it either way.
+// A layer left over from an older build must never ship once the folder is gone.
+rmSync(join(root, "dist-server", "enterprise"), { recursive: true, force: true });
 if (existsSync(join(root, "enterprise", "server", "index.ts"))) {
   await build({
     entryPoints: [join(root, "enterprise", "server", "index.ts")],

@@ -145,7 +145,6 @@ deploy/         Docker Compose, Podman, Fly.io and local deployment recipes
 build/          Desktop icons, entitlements and Linux packaging hooks
 public/         Static web assets (app icon, wallpapers)
 third_party/    Vendored code with its license and provenance records
-enterprise/     Source-available enterprise layer (separate license)
 skills/         Bundled agent skills
 ```
 
@@ -319,8 +318,8 @@ and leaves `~/.openmausbot` as a link so paths saved in old chats keep working.
 [Apache License 2.0](LICENSE). Copyright © 2026 ASTER contributors; derived from OpenMausBot,
 copyright © 2026 Milind Soni and OpenMausBot contributors. Attribution notices are in [NOTICE](NOTICE).
 
-The exception is `enterprise/`, which is source-available under its [own license](enterprise/LICENSE).
-Deleting that folder leaves the open-source edition. See [LICENSING.md](LICENSING.md) for details.
+ASTER does not include OpenMausBot's source-available enterprise layer; it is the open-source
+edition. See [LICENSING.md](LICENSING.md) for details.
 
 Vendored third-party components keep their own licenses; see [`third_party/`](third_party/).
 "OpenMausBot", "Grok" and other names are trademarks of their respective owners.
