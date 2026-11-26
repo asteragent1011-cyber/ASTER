@@ -243,6 +243,8 @@ jobs:
               lipo -archs "$bin" | grep -q "x86_64" || { echo "::error::$bin lacks x86_64"; exit 1; }
               lipo -archs "$bin" | grep -q "arm64" || { echo "::error::$bin lacks arm64"; exit 1; }
             done
+            test "$(lipo -archs "$res/ASTER Dictation.app/Contents/MacOS/dictation-helper")" = "arm64" || {
+              echo "::error::ASTER Dictation is not the arm64 dictation helper"; exit 1; }
             cloudflared="$res/cloudflared/cloudflared"
             expected_arch=x86_64
             case "$app" in *mac-arm64*) expected_arch=arm64 ;; esac

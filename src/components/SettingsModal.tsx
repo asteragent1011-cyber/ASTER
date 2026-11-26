@@ -15,6 +15,7 @@ import { completionPatch } from "@/lib/onboarding";
 import { ApiKeyRow, OpenAiCompatUrl, VpsConnection } from "./ApiKeys";
 import { DecisionModelSettings } from "./DecisionModelSettings";
 import { RetellCallSettings } from "./RetellCallSettings";
+import { DictationSettings } from "./DictationSettings";
 import { ProfilesSettings } from "./ProfilesSettings";
 import { useUpdaterState } from "@/lib/updater";
 import { EnginesSettings } from "./EnginesSettings";
@@ -813,6 +814,7 @@ export function SettingsModal() {
                   <RoomTurnTimeoutSettings />
                 </Card>
                 <ThreadConcurrencySettings />
+                {!remoteActive && <DictationSettings />}
                 {!remoteActive && <RoutinesInConversationRow />}
                 <AutomaticRecoverySettings />
                 <ThreadCleanupSettings />

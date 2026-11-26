@@ -12,6 +12,8 @@ dist-server
 *.tsbuildinfo
 electron/resources/speech-helper
 electron/resources/ASTER Speech.app
+electron/resources/ASTER Dictation.app
+electron/dictation-helper/.build
 # the helper's folder name before the ASTER rename
 electron/resources/OpenMausBot Speech.app
 # stale helper from the removed Teach a skill recorder

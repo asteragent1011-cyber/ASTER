@@ -22,6 +22,8 @@ import {
   speechHelperBinary,
   speechHelperBundle,
 } from "./build-speech-helper.mjs";
+import { cleanDictation } from "./dictation-cleanup.mjs";
+import { speechEngineForSession } from "./dictation.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(__dirname, "resources", "speech-helper.swift");
@@ -65,11 +67,17 @@ export function startSpeech(win, options = {}) {
     : 0;
   const args = endpointMs ? ["--endpoint-ms", String(endpointMs)] : [];
 
-  try {
-    ensureBuilt();
-  } catch {
-    sendEnd(win, { code: 1, reason: "helper-build-failed" });
-    return;
+  // Parakeet (ASTER Dictation.app) once its model is installed and chosen;
+  // Apple Speech (ASTER Speech.app) otherwise. Both speak the same NDJSON.
+  const session = speechEngineForSession();
+  const bundle = session.engine === "parakeet" ? session.bundle : BUNDLE;
+  if (session.engine === "apple") {
+    try {
+      ensureBuilt();
+    } catch {
+      sendEnd(win, { code: 1, reason: "helper-build-failed" });
+      return;
+    }
   }
 
   // A direct spawn of Contents/MacOS/speech-helper loses the app-bundle
@@ -96,8 +104,9 @@ export function startSpeech(win, options = {}) {
         outputPath,
         "--stderr",
         errorPath,
-        BUNDLE,
+        bundle,
         "--args",
+        ...(session.args ?? []),
         ...args,
         "--stop-file",
         stopPath,
@@ -135,7 +144,8 @@ export function startSpeech(win, options = {}) {
       buf = buf.slice(nl + 1);
       if (!line) continue;
       try {
-        const parsed = JSON.parse(line);
+        let parsed = JSON.parse(line);
+        if (session.cleanup && typeof parsed.text === "string") parsed = { ...parsed, text: cleanDictation(parsed.text) };
         if (typeof parsed.error === "string") reportedError = parsed.error;
         if (parsed.partial === false && typeof parsed.text === "string") completed = true;
         // A stopped/replaced helper can flush one last chunk. Never leak it

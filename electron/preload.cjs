@@ -146,6 +146,16 @@ const bridge = {
   speechStart: (options) => ipcRenderer.invoke("speech:start", options),
   speechStop: () => ipcRenderer.invoke("speech:stop"),
   speechFinish: () => ipcRenderer.invoke("speech:finish"),
+  dictation: {
+    status: () => ipcRenderer.invoke("dictation:status"),
+    update: (patch) => ipcRenderer.invoke("dictation:update", patch),
+    downloadModel: () => ipcRenderer.invoke("dictation:download-model"),
+    onStatus: (cb) => {
+      const handler = (_event, status) => cb(status);
+      ipcRenderer.on("dictation:status", handler);
+      return () => ipcRenderer.removeListener("dictation:status", handler);
+    },
+  },
   onSpeechTranscript: (cb) => {
     const handler = (_event, line) => cb(line);
     ipcRenderer.on("speech:transcript", handler);
