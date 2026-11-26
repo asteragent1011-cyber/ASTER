@@ -1007,6 +1007,7 @@
   "composer.dictation.stop": "Stop dictation",
   "composer.dictation.stopHint": "Stop dictation (Esc)",
   "composer.dictation.hint": "Dictate",
+  "composer.dictation.finishing": "Finishing the transcript…",
   "composer.failed.notSent": "Not sent: “{text}”",
   "composer.failed.attachment": "attachment",
   "composer.failed.dismiss": "Dismiss",
