@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserBundlePaths, browserBundleSpec, CHROME_VERSION, SUPPORTED_BROWSER_TARGETS } from "../server/browser-bundle-release.ts";
 import { resolveAgentBrowserReleaseAsset } from "../server/browser-engine-release.ts";
-import { BROWSER_LICENSE_FILES, browserExtractionCommand, bundleInventory, parsePrepareBrowserArgs, releaseBytes, stageBrowserTarget, targetsForPreparation, verifyAssetBytes, verifyBrowserBundle, verifyBundleInventory } from "./prepare-browser.mjs";
+import { BROWSER_LICENSE_FILES, browserExtractionCommand, bundleInventory, parsePrepareBrowserArgs, releaseBytes, renameWithRetry, stageBrowserTarget, targetsForPreparation, verifyAssetBytes, verifyBrowserBundle, verifyBundleInventory } from "./prepare-browser.mjs";
 
 const fixtures = [];
 function fixture() { const root = mkdtempSync(join(tmpdir(), "omb-browser-prepare-test-")); fixtures.push(root); return root; }
@@ -137,5 +137,28 @@ describe("pinned desktop browser preparation", () => {
   it("ships exact upstream engine and embedded axe notices, not the dashboard license", () => {
     for (const name of BROWSER_LICENSE_FILES) expect(readFileSync(new URL(`../third_party/browser/${name}`, import.meta.url)).length).toBeGreaterThan(100);
     expect(readFileSync(new URL("../third_party/browser/agent-browser-LICENSE.txt", import.meta.url), "utf8")).toContain("Apache License");
+  });
+
+  it("retries a Windows directory rename that antivirus briefly locks", () => {
+    const locked = Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+    let calls = 0;
+    const sleeps = [];
+    renameWithRetry("a", "b", { platform: "win32", rename: () => { calls += 1; if (calls < 3) throw locked; }, sleep: (ms) => sleeps.push(ms) });
+    expect(calls).toBe(3);
+    expect(sleeps).toEqual([500, 500]);
+  });
+
+  it("gives up after the retry budget and never retries off Windows or on other errors", () => {
+    const locked = Object.assign(new Error("EPERM"), { code: "EPERM" });
+    let calls = 0;
+    expect(() => renameWithRetry("a", "b", { platform: "win32", attempts: 4, rename: () => { calls += 1; throw locked; }, sleep: () => {} })).toThrow("EPERM");
+    expect(calls).toBe(4);
+    calls = 0;
+    expect(() => renameWithRetry("a", "b", { platform: "linux", rename: () => { calls += 1; throw locked; }, sleep: () => {} })).toThrow("EPERM");
+    expect(calls).toBe(1);
+    calls = 0;
+    const missing = Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    expect(() => renameWithRetry("a", "b", { platform: "win32", rename: () => { calls += 1; throw missing; }, sleep: () => {} })).toThrow("ENOENT");
+    expect(calls).toBe(1);
   });
 });

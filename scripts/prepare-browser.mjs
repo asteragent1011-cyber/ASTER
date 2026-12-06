@@ -158,6 +158,20 @@ function extract(archive, directory) {
   if (result.error || result.status !== 0) throw new Error(`Browser archive extraction failed: ${result.error?.message ?? result.stderr ?? result.status}`);
 }
 
+// Windows Defender and the search indexer open a freshly extracted tree for a
+// moment, and renaming a directory with any open handle inside fails with
+// EPERM/EACCES/EBUSY. Retry briefly on Windows instead of failing the build.
+const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+export function renameWithRetry(from, to, { platform = process.platform, attempts = 40, delayMs = 500, rename = renameSync, sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return rename(from, to); }
+    catch (error) {
+      if (platform !== "win32" || !TRANSIENT_RENAME_CODES.has(error?.code) || attempt >= attempts) throw error;
+      sleep(delayMs);
+    }
+  }
+}
+
 export async function stageBrowserTarget(root, target, { cacheDirectory = process.env.OMB_BROWSER_ARCHIVE_DIR ?? join(root, "dist-native", "browser-archives") } = {}) {
   const spec = browserBundleSpec(target);
   const parent = join(root, "dist-native", "browser");
@@ -183,10 +197,10 @@ export async function stageBrowserTarget(root, target, { cacheDirectory = proces
     verifyBrowserBundle(stage, target);
     // Keep the previous complete tree until the new one passes every check.
     const previous = join(scratch, "previous");
-    if (existsSync(destination)) renameSync(destination, previous);
-    try { renameSync(stage, destination); }
+    if (existsSync(destination)) renameWithRetry(destination, previous);
+    try { renameWithRetry(stage, destination); }
     catch (error) {
-      if (existsSync(previous)) renameSync(previous, destination);
+      if (existsSync(previous)) renameWithRetry(previous, destination);
       throw error;
     }
     console.log(`Browser ready: agent-browser ${spec.engine.version} + Chromium headless ${spec.chrome.version} (${target})`);
