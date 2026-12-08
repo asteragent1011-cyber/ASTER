@@ -60,10 +60,21 @@ export function hasDeveloperId(identities) {
   return /"Developer ID Application:/.test(identities);
 }
 
-export function builderArgs(arch, { developerId }) {
+export function builderArgs(arch, { developerId, commit = null }) {
   const args = ["exec", "electron-builder", "--mac", "dmg", `--${arch}`, "--publish", "never", `-c.directories.output=${OUTPUT_DIR}`];
+  // The in-app updater compares this with origin/main to tell whether a
+  // build from the local clone would bring anything new.
+  if (commit) args.push(`-c.extraMetadata.asterBuildCommit=${commit}`);
   if (!developerId) args.push("-c.mac.identity=-", "-c.dmg.sign=false");
   return args;
+}
+
+function headCommit() {
+  try {
+    return execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 function codesigningIdentities() {
@@ -169,7 +180,7 @@ export function main(argv = process.argv.slice(2)) {
   run("pnpm", ["build:cua"], env);
   const developerId = hasDeveloperId(codesigningIdentities());
   if (!developerId) console.log("\nNo Developer ID certificate: sealing the app with an ad-hoc signature (friends use Open Anyway).");
-  run("pnpm", builderArgs(arch, { developerId }), env);
+  run("pnpm", builderArgs(arch, { developerId, commit: headCommit() }), env);
 
   const app = appPath(arch);
   const dmg = dmgPath(version, arch);

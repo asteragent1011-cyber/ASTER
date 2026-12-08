@@ -89,5 +89,7 @@ describe("package:dmg", () => {
     expect(adHoc).toContain("-c.dmg.sign=false");
     expect(adHoc).toContain("-c.directories.output=release-next");
     expect(builderArgs("arm64", { developerId: true })).not.toContain("-c.mac.identity=-");
+    expect(builderArgs("arm64", { developerId: false, commit: "abc123" })).toContain("-c.extraMetadata.asterBuildCommit=abc123");
+    expect(builderArgs("arm64", { developerId: false }).some((arg) => arg.includes("asterBuildCommit"))).toBe(false);
   });
 });

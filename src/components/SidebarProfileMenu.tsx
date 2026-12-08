@@ -96,8 +96,11 @@ export function updatePhase(state: UpdaterState | null, upToDate: boolean): Upda
 export function updateLabel(phase: UpdatePhase, state: UpdaterState | null): string {
   switch (phase) {
     case "available":
+      if (state?.installMode === "source") return t("sidebar.update.buildAvailable");
       // an unknown version leaves a double space behind, in every language
-      return t("sidebar.update.available", { version: state?.version ?? "" }).replace("  ", " ");
+      return t(state?.installMode === "dmg" ? "sidebar.update.dmgAvailable" : "sidebar.update.available", { version: state?.version ?? "" }).replace("  ", " ");
+    case "building":
+      return state?.message || t("sidebar.update.checking");
     case "downloading":
       return state?.percent == null
         ? t("sidebar.update.startingDownload")
@@ -105,6 +108,8 @@ export function updateLabel(phase: UpdatePhase, state: UpdaterState | null): str
     case "preparing":
       return t("sidebar.update.preparing");
     case "downloaded":
+      if (state?.installMode === "dmg") return t("sidebar.update.dmgReady", { version: state?.version ?? "" }).replace("  ", " ");
+      if (state?.installMode === "source") return t("sidebar.update.sourceReady");
       return (
         state?.installMode === "handoff"
           ? t("sidebar.update.readyInstall", { version: state?.version ?? "" })
@@ -135,7 +140,7 @@ export function updateLabel(phase: UpdatePhase, state: UpdaterState | null): str
  * download and install round-trip through main first, and without this the
  * row would sit there looking clickable. */
 export function updateBusy(phase: UpdatePhase, pending = false): boolean {
-  return pending || phase === "checking" || phase === "downloading" || phase === "preparing" || phase === "installing";
+  return pending || phase === "checking" || phase === "downloading" || phase === "preparing" || phase === "installing" || phase === "building";
 }
 
 function UpdateIcon({ phase, pending, size = 18 }: { phase: UpdatePhase; pending: boolean; size?: number }) {
@@ -199,7 +204,8 @@ function useUpdateItem(): UpdateEntry | null {
       attentionTone: phase === "error" ? "danger" : "accent",
       onSelect: () => {
         if (phase === "downloaded") {
-          setPending(true);
+          // opening a dmg changes no status, so it must not latch a spinner
+          if (state?.installMode !== "dmg") setPending(true);
           return void updater.install();
         }
         if (phase === "available") {

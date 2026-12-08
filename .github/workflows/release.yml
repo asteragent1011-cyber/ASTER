@@ -17,6 +17,14 @@
 #                                 publish 404s the README's other buttons
 #
 # One-time setup (repo secrets) is documented in docs/releasing.md.
+#
+# Triggers: a version bump pushed to main, a pushed tag vX.Y.Z (which must
+# match package.json), or a manual run. Without the Apple signing secrets
+# the macOS job still ships: the apps are sealed with an ad-hoc signature
+# and not notarized, so users open them with Open Anyway, and the in-app
+# updater offers the dmg instead of an in-place update
+# (electron/manual-updater.mjs). The team-ID, notarization and staple gates
+# run only when the secrets exist.
 name: Release
 
 on:
@@ -41,6 +49,8 @@ on:
       - main
     paths:
       - package.json
+    tags:
+      - "v*.*.*"
 
 permissions:
   contents: read
@@ -68,7 +78,13 @@ jobs:
           current=$(node -p "require('./package.json').version")
           echo "version=$current" >> "$GITHUB_OUTPUT"
           should_release=true
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+            # A tag push releases exactly the version it names.
+            if [ "${GITHUB_REF#refs/tags/}" != "v$current" ]; then
+              echo "::error::tag ${GITHUB_REF#refs/tags/} does not match package.json version v$current"
+              exit 1
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
             git cat-file -e "$BEFORE:package.json" 2>/dev/null || {
               echo "::error::cannot verify the version before this push; refusing to start a release"
               exit 1
@@ -142,6 +158,9 @@ jobs:
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: macos-14
     timeout-minutes: 90
+    env:
+      # secrets cannot appear in `if:`; the job reads this flag instead
+      MAC_SIGNING: ${{ secrets.MAC_CERT_P12_BASE64 != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +176,7 @@ jobs:
         run: rm -rf dist dist-server dist-native release
 
       - name: Import the Developer ID certificate into a throwaway keychain
+        if: env.MAC_SIGNING == 'true'
         env:
           MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
           MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
@@ -174,7 +194,13 @@ jobs:
           rm "$RUNNER_TEMP/cert.p12"
 
       - name: Package both architectures
-        run: pnpm package:mac
+        run: |
+          if [ "$MAC_SIGNING" = true ]; then
+            pnpm package:mac
+          else
+            echo "::warning::no Apple signing secrets: building ad-hoc sealed, un-notarized apps"
+            pnpm package:mac -c.mac.identity=- -c.dmg.sign=false
+          fi
 
       - name: "Gate: both packaged apps use the canonical updater feed"
         run: |
@@ -196,6 +222,10 @@ jobs:
             test -f "$app/Contents/Resources/licenses/cloudflared-README.md" \
               || { echo "::error::missing cloudflared provenance in $app"; exit 1; }
             codesign --verify --strict "$bin"
+            if [ "$MAC_SIGNING" != true ]; then
+              echo "ok (ad-hoc): $app"
+              continue
+            fi
             app_team=$(codesign -dv --verbose=4 "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
             bin_team=$(codesign -dv --verbose=4 "$bin" 2>&1 | sed -n 's/^TeamIdentifier=//p')
             test -n "$app_team" && test "$bin_team" = "$app_team" || {
@@ -257,6 +287,7 @@ jobs:
           done
 
       - name: Notarize all four artifacts
+        if: env.MAC_SIGNING == 'true'
         env:
           APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
@@ -275,6 +306,7 @@ jobs:
           rm "$RUNNER_TEMP/notary.p8"
 
       - name: Staple, re-zip, regenerate blockmaps and the feed
+        if: env.MAC_SIGNING == 'true'
         run: |
           xcrun stapler staple release/ASTER-*-arm64.dmg
           xcrun stapler staple release/ASTER-*-x64.dmg

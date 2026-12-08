@@ -5,15 +5,27 @@ import localOriginModule from "./local-origin.cjs";
 localOriginModule.setLocalOrigin("http://127.0.0.1:8799");
 const localEvent = { senderFrame: { url: "http://127.0.0.1:8799/" } };
 
-const { updater, handlers } = vi.hoisted(() => ({
+const { updater, handlers, signing } = vi.hoisted(() => ({
   updater: { on: vi.fn(), downloadUpdate: vi.fn() },
   handlers: new Map(),
+  // what `codesign -dv` reports for the running bundle
+  signing: { stderr: "Authority=Developer ID Application: Example (TEAM123456)\n" },
 }));
 
 vi.mock("electron", () => ({
-  app: { isPackaged: true, getPath: () => "/unused-updater-test-log" },
+  app: {
+    isPackaged: true,
+    getPath: (name) => (name === "exe" ? "/Applications/ASTER.app/Contents/MacOS/ASTER" : "/unused-updater-test-log"),
+    getVersion: () => "0.1.92",
+    getAppPath: () => "/unused-app-path",
+  },
   clipboard: { writeText: vi.fn() },
   ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+  shell: { openPath: vi.fn(async () => "") },
+}));
+vi.mock("node:child_process", async (original) => ({
+  ...(await original()),
+  execFile: (_file, _args, _options, callback) => callback(null, "", signing.stderr),
 }));
 vi.mock("node:module", () => ({
   createRequire: () => () => ({ autoUpdater: updater }),
@@ -32,7 +44,7 @@ it("sends updater progress to a reopened window without restarting the updater",
   const reopened = { webContents: { send: vi.fn() } };
   attachUpdaterWindow(first);
   registerUpdaterIpc();
-  startUpdater();
+  await startUpdater();
   const listenerCount = updater.on.mock.calls.length;
   const timerCount = vi.getTimerCount();
 
