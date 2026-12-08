@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserBundlePaths, browserBundleSpec, CHROME_VERSION, SUPPORTED_BROWSER_TARGETS } from "../server/browser-bundle-release.ts";
 import { resolveAgentBrowserReleaseAsset } from "../server/browser-engine-release.ts";
-import { BROWSER_LICENSE_FILES, browserExtractionCommand, bundleInventory, parsePrepareBrowserArgs, releaseBytes, renameWithRetry, stageBrowserTarget, targetsForPreparation, verifyAssetBytes, verifyBrowserBundle, verifyBundleInventory } from "./prepare-browser.mjs";
+import { BROWSER_LICENSE_FILES, browserExtractionCommand, bundleInventory, parsePrepareBrowserArgs, moveTree, releaseBytes, renameWithRetry, stageBrowserTarget, targetsForPreparation, verifyAssetBytes, verifyBrowserBundle, verifyBundleInventory } from "./prepare-browser.mjs";
 
 const fixtures = [];
 function fixture() { const root = mkdtempSync(join(tmpdir(), "omb-browser-prepare-test-")); fixtures.push(root); return root; }
@@ -145,7 +145,7 @@ describe("pinned desktop browser preparation", () => {
     const sleeps = [];
     renameWithRetry("a", "b", { platform: "win32", rename: () => { calls += 1; if (calls < 3) throw locked; }, sleep: (ms) => sleeps.push(ms) });
     expect(calls).toBe(3);
-    expect(sleeps).toEqual([500, 500]);
+    expect(sleeps).toEqual([300, 300]);
   });
 
   it("gives up after the retry budget and never retries off Windows or on other errors", () => {
@@ -160,5 +160,35 @@ describe("pinned desktop browser preparation", () => {
     const missing = Object.assign(new Error("ENOENT"), { code: "ENOENT" });
     expect(() => renameWithRetry("a", "b", { platform: "win32", rename: () => { calls += 1; throw missing; }, sleep: () => {} })).toThrow("ENOENT");
     expect(calls).toBe(1);
+  });
+
+  it("copies the tree instead when Windows keeps the rename locked", () => {
+    const root = fixture();
+    const from = join(root, "bundle");
+    const to = join(root, "win32-x64");
+    mkdirSync(join(from, "chrome"), { recursive: true });
+    writeFileSync(join(from, "chrome", "chrome.exe"), "binary");
+    const locked = () => { throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    moveTree(from, to, { platform: "win32", rename: locked, sleep: () => {} });
+    expect(readFileSync(join(to, "chrome", "chrome.exe"), "utf8")).toBe("binary");
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  it("removes a half-copied tree and keeps the error when the copy fails", () => {
+    const removed = [];
+    const locked = () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(() => moveTree("a", "b", { platform: "win32", rename: locked, sleep: () => {}, copy: () => { throw new Error("disk full"); }, remove: (path) => removed.push(path) })).toThrow("disk full");
+    expect(removed).toEqual(["b"]);
+    warn.mockRestore();
+  });
+
+  it("never copies off Windows", () => {
+    const locked = () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); };
+    let copied = false;
+    expect(() => moveTree("a", "b", { platform: "linux", rename: locked, copy: () => { copied = true; } })).toThrow("EPERM");
+    expect(copied).toBe(false);
   });
 });

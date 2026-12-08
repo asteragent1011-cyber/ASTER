@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
+  chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
   readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync,
   writeFileSync,
 } from "node:fs";
@@ -158,17 +158,45 @@ function extract(archive, directory) {
   if (result.error || result.status !== 0) throw new Error(`Browser archive extraction failed: ${result.error?.message ?? result.stderr ?? result.status}`);
 }
 
-// Windows Defender and the search indexer open a freshly extracted tree for a
-// moment, and renaming a directory with any open handle inside fails with
-// EPERM/EACCES/EBUSY. Retry briefly on Windows instead of failing the build.
+// Windows Defender and the search indexer open a freshly extracted tree, and
+// renaming a directory with any open handle inside fails with
+// EPERM/EACCES/EBUSY. A short scan clears within a few retries; a long one
+// (Defender on chrome.exe can hold it well past 20 s) does not, so on Windows
+// fall back to copying the tree, which only needs read access.
 const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
-export function renameWithRetry(from, to, { platform = process.platform, attempts = 40, delayMs = 500, rename = renameSync, sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
+const blockingSleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+export function renameWithRetry(from, to, { platform = process.platform, attempts = 10, delayMs = 300, rename = renameSync, sleep = blockingSleep } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try { return rename(from, to); }
     catch (error) {
       if (platform !== "win32" || !TRANSIENT_RENAME_CODES.has(error?.code) || attempt >= attempts) throw error;
       sleep(delayMs);
     }
+  }
+}
+
+export function moveTree(from, to, { platform = process.platform, rename = renameSync, copy = (a, b) => cpSync(a, b, { recursive: true, errorOnExist: true, force: false }), remove = (path) => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }), sleep = blockingSleep } = {}) {
+  try { return renameWithRetry(from, to, { platform, rename, sleep }); }
+  catch (error) {
+    if (platform !== "win32" || !TRANSIENT_RENAME_CODES.has(error?.code)) throw error;
+    console.warn(`${error.code} renaming ${from} (another process, usually antivirus, has it open); copying instead`);
+  }
+  try { copy(from, to); }
+  catch (error) {
+    try { remove(to); } catch { /* keep the copy error */ }
+    throw error;
+  }
+  // The source sits in the scratch folder; a lock that outlives the copy only
+  // leaves scratch behind, which packaging never reads.
+  try { remove(from); } catch { /* scratch cleanup is best-effort */ }
+}
+
+function removeScratch(scratch) {
+  try { rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  catch (error) {
+    // A tree antivirus still holds on Windows; packaging never reads scratch.
+    if (process.platform !== "win32") throw error;
+    console.warn(`left ${scratch} behind: ${error.code ?? error.message}`);
   }
 }
 
@@ -197,16 +225,19 @@ export async function stageBrowserTarget(root, target, { cacheDirectory = proces
     verifyBrowserBundle(stage, target);
     // Keep the previous complete tree until the new one passes every check.
     const previous = join(scratch, "previous");
-    if (existsSync(destination)) renameWithRetry(destination, previous);
-    try { renameWithRetry(stage, destination); }
-    catch (error) {
-      if (existsSync(previous)) renameWithRetry(previous, destination);
+    if (existsSync(destination)) moveTree(destination, previous);
+    try {
+      moveTree(stage, destination);
+      verifyBrowserBundle(destination, target);
+    } catch (error) {
+      if (existsSync(destination) && existsSync(previous)) rmSync(destination, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      if (existsSync(previous)) moveTree(previous, destination);
       throw error;
     }
     console.log(`Browser ready: agent-browser ${spec.engine.version} + Chromium headless ${spec.chrome.version} (${target})`);
     return destination;
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    removeScratch(scratch);
   }
 }
 
