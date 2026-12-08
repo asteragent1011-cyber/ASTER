@@ -13,10 +13,14 @@ function memoryStorage() {
 }
 
 describe("Dev Mode overlay switch", () => {
-  it("only Option + Cmd together is the gesture", () => {
+  it("Option + Cmd is the gesture, and Alt + Ctrl off a Mac", () => {
     expect(isDevModeGesture({ altKey: true, metaKey: true })).toBe(true);
     expect(isDevModeGesture({ altKey: true, metaKey: false })).toBe(false);
     expect(isDevModeGesture({ altKey: false, metaKey: true })).toBe(false);
+    expect(isDevModeGesture({ altKey: true, metaKey: false, ctrlKey: true }, "win32")).toBe(true);
+    expect(isDevModeGesture({ altKey: true, metaKey: false, ctrlKey: true }, "linux")).toBe(true);
+    expect(isDevModeGesture({ altKey: true, metaKey: false, ctrlKey: true }, "darwin")).toBe(false);
+    expect(isDevModeGesture({ altKey: false, metaKey: false, ctrlKey: true }, "win32")).toBe(false);
   });
 
   it("toggles a per-device flag and tells every mounted component", () => {

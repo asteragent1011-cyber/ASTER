@@ -1,0 +1,93 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { appPath, asarFiles, auditApp, buildEnv, builderArgs, hasDeveloperId, dmgPath, forbiddenPaths, listAsarEntries, parseArgs } from "./package-dmg.mjs";
+
+const fixtures = [];
+function fixture() { const dir = mkdtempSync(join(tmpdir(), "aster-dmg-test-")); fixtures.push(dir); return dir; }
+afterEach(() => { for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+/** A minimal asar: the four uint32 header fields, then the JSON header. */
+function writeAsar(file, header) {
+  const json = Buffer.from(JSON.stringify(header), "utf8");
+  const head = Buffer.alloc(16);
+  head.writeUInt32LE(4, 0);
+  head.writeUInt32LE(json.length + 8, 4);
+  head.writeUInt32LE(json.length + 4, 8);
+  head.writeUInt32LE(json.length, 12);
+  writeFileSync(file, Buffer.concat([head, json]));
+}
+
+describe("package:dmg", () => {
+  it("builds for the host arch unless told otherwise, and only arm64 or x64", () => {
+    expect(parseArgs([], { arch: "arm64" })).toEqual({ arch: "arm64" });
+    expect(parseArgs(["--arch", "x64"], { arch: "arm64" })).toEqual({ arch: "x64" });
+    expect(parseArgs(["--arch=x64"], { arch: "arm64" })).toEqual({ arch: "x64" });
+    expect(() => parseArgs([], { arch: "ia32" })).toThrow("--arch must be arm64 or x64");
+    expect(() => parseArgs(["--universal"])).toThrow("unknown argument");
+  });
+
+  it("stages one CUA arch and an arm64-only speech helper on Apple silicon", () => {
+    expect(buildEnv("arm64", {})).toEqual({ OPENMAUSBOT_CUA_ARCHES: "arm64", OPENMAUSBOT_CUA_ARCHES_PARTIAL: "1", ASTER_SPEECH_HELPER_ARCHS: "arm64" });
+    expect(buildEnv("x64", {})).toEqual({ OPENMAUSBOT_CUA_ARCHES: "x64", OPENMAUSBOT_CUA_ARCHES_PARTIAL: "1" });
+  });
+
+  it("writes release-next/ASTER-<version>-<arch>.dmg next to the unpacked app", () => {
+    expect(dmgPath("0.1.92", "arm64", "/repo")).toBe(join("/repo", "release-next", "ASTER-0.1.92-arm64.dmg"));
+    expect(appPath("arm64", "/repo")).toBe(join("/repo", "release-next", "mac-arm64", "ASTER.app"));
+    expect(appPath("x64", "/repo")).toBe(join("/repo", "release-next", "mac", "ASTER.app"));
+  });
+
+  it("flags secrets and personal data by name, and nothing else", () => {
+    expect(forbiddenPaths([
+      "Contents/Resources/server/index.js",
+      "Contents/Resources/.env",
+      "Contents/Resources/.env.local",
+      "Contents/Resources/server/supabase.json",
+      "Contents/Resources/x/.aster/profiles/default/bots.json",
+      "Contents/Resources/.aster",
+      "Contents/Resources/server/sync/supabase-sync.js",
+      "Contents/Resources/server/messages.db-wal",
+    ])).toEqual([
+      "Contents/Resources/.env",
+      "Contents/Resources/.env.local",
+      "Contents/Resources/server/supabase.json",
+      "Contents/Resources/x/.aster/profiles/default/bots.json",
+      "Contents/Resources/.aster",
+      "Contents/Resources/server/messages.db-wal",
+    ]);
+  });
+
+  it("reads every path out of an asar header", () => {
+    const dir = fixture();
+    const file = join(dir, "app.asar");
+    writeAsar(file, { files: { "package.json": { size: 2, offset: "0" }, electron: { files: { "main.mjs": { size: 1, offset: "2" }, ".env": { size: 1, offset: "3" } } } } });
+    expect(asarFiles(file)).toEqual(["package.json", "electron/", "electron/main.mjs", "electron/.env"]);
+    expect(listAsarEntries({ files: {} })).toEqual([]);
+  });
+
+  it("audits files on disk and inside the asar", () => {
+    const app = join(fixture(), "ASTER.app");
+    const resources = join(app, "Contents", "Resources");
+    mkdirSync(join(resources, "server"), { recursive: true });
+    writeFileSync(join(resources, "server", "index.js"), "");
+    writeAsar(join(resources, "app.asar"), { files: { "package.json": { size: 2, offset: "0" } } });
+    expect(auditApp(app)).toEqual([]);
+
+    writeFileSync(join(resources, "supabase.json"), "{}");
+    writeAsar(join(resources, "app.asar"), { files: { electron: { files: { ".env": { size: 1, offset: "0" } } } } });
+    expect(auditApp(app).sort()).toEqual(["Contents/Resources/app.asar:electron/.env", "Contents/Resources/supabase.json"]);
+  });
+
+  it("seals the app ad-hoc when this Mac has no Developer ID, and signs for real when it does", () => {
+    expect(hasDeveloperId("     0 valid identities found\n")).toBe(false);
+    expect(hasDeveloperId('  1) ABC "Apple Development: Someone (XYZ)"\n')).toBe(false);
+    expect(hasDeveloperId('  1) ABC "Developer ID Application: Someone (XYZ)"\n')).toBe(true);
+    const adHoc = builderArgs("arm64", { developerId: false });
+    expect(adHoc).toContain("-c.mac.identity=-");
+    expect(adHoc).toContain("-c.dmg.sign=false");
+    expect(adHoc).toContain("-c.directories.output=release-next");
+    expect(builderArgs("arm64", { developerId: true })).not.toContain("-c.mac.identity=-");
+  });
+});

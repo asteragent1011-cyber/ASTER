@@ -293,7 +293,8 @@ export function SidebarProfileMenu({ compact = false }: { compact?: boolean } = 
       <SidebarPopoverMenu
         items={items}
         ariaLabel={name}
-        // Option + Cmd + click: the hidden Dev Mode switch, not the menu.
+        // Option + Cmd + click (Alt + Ctrl on Windows/Linux): the hidden Dev
+        // Mode switch, not the menu.
         onTriggerClick={(event) => {
           if (!isDevModeGesture(event)) return false;
           setDevNotice(toggleDevMode() ? t("devMode.on") : t("devMode.off"));

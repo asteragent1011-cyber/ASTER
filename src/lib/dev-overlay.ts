@@ -1,5 +1,6 @@
 // The "Dev Mode" overlay: a hidden, per-device switch (Option + Cmd + click
-// the account pill at the bottom of the sidebar) that shows which engine,
+// the account pill at the bottom of the sidebar; Alt + Ctrl + click on
+// Windows and Linux) that shows which engine,
 // model and effort wrote each reply, and how long the turn took. Off by
 // default; stored only in this window's localStorage, so it never changes
 // anything for the bot. Not the same as lib/dev-mode.ts, which means "running
@@ -7,6 +8,7 @@
 import { useEffect, useState } from "react";
 
 import type { WireMessage } from "../../shared/wire";
+import { hostPlatform, type HostPlatform } from "./host-platform";
 
 export const DEV_MODE_KEY = "aster.devMode";
 const CHANGED = "aster:dev-mode-changed";
@@ -33,8 +35,15 @@ export function toggleDevMode(storage: Pick<Storage, "getItem" | "setItem" | "re
 }
 
 /** The hidden gesture: Option + Cmd (Alt + Meta) held while clicking. */
-export function isDevModeGesture(event: { altKey: boolean; metaKey: boolean }): boolean {
-  return event.altKey && event.metaKey;
+/** Option + Command + click on a Mac. Elsewhere the Command key is the
+ * Windows/Super key, whose combinations the OS keeps for itself, so Alt +
+ * Ctrl + click works there too. (Ctrl + click on a Mac is a right click.) */
+export function isDevModeGesture(
+  event: { altKey: boolean; metaKey: boolean; ctrlKey?: boolean },
+  platform: HostPlatform = hostPlatform(),
+): boolean {
+  if (!event.altKey) return false;
+  return event.metaKey || (platform !== "darwin" && event.ctrlKey === true);
 }
 
 export function useDevMode(): boolean {

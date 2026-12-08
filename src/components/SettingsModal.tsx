@@ -11,6 +11,7 @@ import { localeChoices, type LocaleKey } from "@/locales";
 import { t } from "@/lib/i18n";
 import { devMode } from "@/lib/dev-mode";
 import { withTourReset } from "@/lib/guided-tour";
+import { openSetupTutorial } from "@/lib/setup-tutorial";
 import { completionPatch } from "@/lib/onboarding";
 import { ApiKeyRow, OpenAiCompatUrl, VpsConnection } from "./ApiKeys";
 import { DecisionModelSettings } from "./DecisionModelSettings";
@@ -313,6 +314,16 @@ function ReplayTourRow() {
           className="ui-button"
         >
           {t("settings.welcome.replay")}
+        </button>
+        <button
+          onClick={() => {
+            // Settings closes first so the tutorial is not hidden behind it.
+            dispatch({ type: "toggleAppSettings", open: false });
+            openSetupTutorial();
+          }}
+          className="ui-button"
+        >
+          {t("settings.welcome.replaySetup")}
         </button>
       </div>
     </SettingRow>

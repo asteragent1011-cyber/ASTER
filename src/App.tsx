@@ -5,6 +5,7 @@ import { useWelcomeViewer, WelcomeGate } from "@/components/onboarding/WelcomeGa
 import { cloudSignInDue, spotlightsQuiet, type WelcomeViewer } from "@/lib/onboarding";
 import { FirstConversationTour } from "@/components/onboarding/FirstConversationTour";
 import { GuidedTour } from "@/components/onboarding/GuidedTour";
+import { SetupTutorialGate } from "@/components/onboarding/SetupTutorial";
 import { ThreadRefsProvider } from "@/components/ThreadRefs";
 import { initAnalytics } from "@/lib/analytics";
 import { cn } from "@/lib/cn";
@@ -445,6 +446,7 @@ function Application() {
         </ThreadRefsProvider>
         <WelcomeGate viewer={viewer} />
         <GuidedTour />
+        <SetupTutorialGate viewer={viewer} />
         <FirstConversationTour quiet={spotlightsQuiet(viewer)} />
       </StoreProvider>
     </DesktopCapabilitiesProvider>

@@ -50,6 +50,14 @@ files:
   - "!electron/resources/recorder-helper-Info.plist"
   - "!electron/resources/OpenMausBot Recorder.app/**"
   - "!**/node_modules/**"
+  # Never ship local secrets or personal data, even if one lands in a
+  # packaged folder by mistake. scripts/package-dmg.mjs audits the built app
+  # for the same names.
+  - "!**/.env"
+  - "!**/.env.*"
+  - "!**/supabase.json"
+  - "!**/credentials.bin"
+  - "!**/profiles.json"
   - package.json
 
 asar: true
@@ -135,6 +143,21 @@ mac:
 
 dmg:
   sign: true
+  # The mounted volume reads "ASTER"; the window shows the app beside an
+  # Applications link to drag it onto (electron-builder's standard layout,
+  # spelled out so it cannot drift).
+  title: ASTER
+  window:
+    width: 540
+    height: 380
+  contents:
+    - x: 140
+      y: 190
+      type: file
+    - x: 400
+      y: 190
+      type: link
+      path: /Applications
   # ${arch} is load-bearing: without it the x64 dmg silently overwrites
   # the arm64 one when both arches build (this section overrides both the
   # top-level and mac-level artifactName, so it must carry the arch itself)
